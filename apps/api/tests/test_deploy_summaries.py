@@ -1,6 +1,8 @@
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID, uuid4
 
+import pytest
 from aim_api.models.alert import Alert, AlertChannel, AlertStatus, AlertType
 from aim_api.models.check_run import CheckRun, CheckRunStatus
 from aim_api.models.project import Project
@@ -11,6 +13,7 @@ from aim_api.services import scanner_results, score_results
 from aim_api.services.deploy_summaries import (
     build_comparison_line,
     build_deploy_summary_body,
+    build_regression_judgment_line,
     create_deploy_summary_alerts,
 )
 from sqlalchemy import select
@@ -287,3 +290,142 @@ def test_comparison_line_formats_deltas() -> None:
     assert build_comparison_line(unchanged) == "직전 대비: 변화 없음"
 
     assert build_comparison_line(None) is None
+
+
+JUDGED_KEYS = (
+    "availability",
+    "functional_stability",
+    "web_performance",
+    "accessibility",
+    "seo_basic_quality",
+)
+
+
+def judgment_entry(
+    key: str,
+    status: str = "within_usual_range",
+    *,
+    current: int = 100,
+    baseline: int = 100,
+    tolerance: float = 0.0,
+) -> dict[str, Any]:
+    return {
+        "key": key,
+        "status": status,
+        "current": current,
+        "baseline": baseline,
+        "delta": current - baseline,
+        "tolerance": tolerance,
+        "history_count": 28,
+    }
+
+
+def judged_score(*entries: dict[str, Any]) -> ScoreResult:
+    """판정이 저장된 점수 — `key`가 같은 항목은 뒤에 준 것이 앞의 것을 대신한다."""
+    by_key = {key: judgment_entry(key) for key in JUDGED_KEYS}
+    by_key.update({entry["key"]: entry for entry in entries})
+    return ScoreResult(
+        overall_score=94,
+        grade="A",
+        deployment_risk="STABLE",
+        score_breakdown={
+            "version": 2,
+            "regression": {"rule": "usual-range-v1", "categories": list(by_key.values())},
+        },
+    )
+
+
+def test_regression_line_reports_no_regression_within_the_usual_range() -> None:
+    assert build_regression_judgment_line(judged_score()) == "회귀 판정: 없음 (5개 항목 평소 범위)"
+
+
+def test_regression_line_names_the_regressed_category() -> None:
+    score_result = judged_score(
+        judgment_entry("web_performance", "regressed", current=84, baseline=93, tolerance=6.0),
+    )
+
+    assert build_regression_judgment_line(score_result) == "회귀 판정: 웹 성능 -9 (평소 93)"
+
+
+def test_regression_line_joins_several_regressed_categories() -> None:
+    score_result = judged_score(
+        judgment_entry("web_performance", "regressed", current=84, baseline=93, tolerance=6.0),
+        judgment_entry("accessibility", "regressed", current=95, baseline=100),
+    )
+
+    assert build_regression_judgment_line(score_result) == (
+        "회귀 판정: 웹 성능 -9 (평소 93) · 접근성 -5 (평소 100)"
+    )
+
+
+def test_regression_line_counts_improvements_when_nothing_regressed() -> None:
+    score_result = judged_score(
+        judgment_entry("accessibility", "improved", current=95, baseline=90),
+    )
+
+    assert build_regression_judgment_line(score_result) == (
+        "회귀 판정: 없음 (4개 항목 평소 범위 · 1개 항목 개선)"
+    )
+
+
+@pytest.mark.parametrize(
+    "score_breakdown",
+    [
+        None,
+        # 새 규칙 이전에 채점된 검사.
+        {"version": 1, "categories": []},
+        # 첫 검사 — 판정한 카테고리가 없다.
+        {"version": 2, "regression": {"rule": "usual-range-v1", "categories": []}},
+    ],
+)
+def test_regression_line_is_omitted_without_a_judgment(
+    score_breakdown: dict[str, Any] | None,
+) -> None:
+    score_result = ScoreResult(
+        overall_score=94,
+        grade="A",
+        deployment_risk="STABLE",
+        score_breakdown=score_breakdown,
+    )
+
+    assert build_regression_judgment_line(score_result) is None
+
+
+def test_regression_line_is_omitted_without_a_score() -> None:
+    assert build_regression_judgment_line(None) is None
+
+
+def summary_body(score_result: ScoreResult | None) -> str:
+    return build_deploy_summary_body(
+        project=Project(id=uuid4(), name="AIM Website"),
+        check_run=CheckRun(id=uuid4(), status=CheckRunStatus.COMPLETED.value, deploy_ref="3e7926b"),
+        score_result=score_result,
+        comparison=RunComparison(overall_score_delta=-2, response_time_delta_ms=12),
+        web_base_url="https://qaaimsync.com",
+    )
+
+
+def test_body_puts_the_verdict_right_after_the_previous_run_line() -> None:
+    score_result = judged_score(
+        judgment_entry("web_performance", "regressed", current=84, baseline=93, tolerance=6.0),
+    )
+
+    lines = summary_body(score_result).splitlines()
+
+    comparison_index = lines.index("직전 대비: 종합 -2 · 응답 시간 +12ms")
+    assert lines[comparison_index + 1] == "회귀 판정: 웹 성능 -9 (평소 93)"
+    assert lines[comparison_index + 2].startswith("결과 페이지: ")
+
+
+def test_body_has_no_verdict_line_without_a_judgment() -> None:
+    score_result = ScoreResult(
+        overall_score=94,
+        grade="A",
+        deployment_risk="STABLE",
+        score_breakdown=None,
+    )
+
+    body = summary_body(score_result)
+
+    assert "직전 대비: 종합 -2 · 응답 시간 +12ms" in body
+    assert "회귀 판정" not in body

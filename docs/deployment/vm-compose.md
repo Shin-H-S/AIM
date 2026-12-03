@@ -273,6 +273,37 @@ docker compose --env-file .env.production -f infra/compose.yaml down
 docker compose --env-file .env.production -f infra/compose.yaml down -v
 ```
 
+### OS 유지보수 (분기 1회, 또는 `check`가 재부팅 필요를 알릴 때)
+
+보안 패치는 `unattended-upgrades`가 매일 자동으로 넣습니다. 자동으로 되지 않는 것은
+둘입니다: **재부팅**(새 커널·libc는 재부팅해야 실제로 적용됨)과 **보안 저장소 밖의
+갱신**(Docker 엔진·containerd 등). 자동 재부팅은 꺼져 있습니다(Ubuntu 기본값). 그래서
+무중단 일수는 "적용되지 않은 커널 패치의 나이"이기도 합니다 — 2026-12 점검에서 139일
+무재부팅, 그 사이 커널 갱신 8회가 전부 미적용인 상태로 발견됐습니다.
+
+```bash
+cd ~/AIM
+scripts/vm-maintenance.sh           # check — 읽기 전용 현황
+scripts/vm-maintenance.sh apply     # DB 백업 → 패키지 갱신 → journal 상한 → 컨테이너 복귀 확인
+scripts/vm-maintenance.sh reboot    # 사전 점검을 통과할 때만 재부팅
+```
+
+- 중단 시간: `apply`는 Docker 엔진이 갱신되면 컨테이너가 전부 잠깐 재시작되고,
+  `reboot`은 1~2분입니다.
+- `apply`는 수 분 걸립니다. SSH가 끊겨 dpkg가 중간에 멈추면 패키지 상태가 깨지므로
+  세션과 분리해 실행합니다:
+  `nohup scripts/vm-maintenance.sh apply > ~/backups/aim/vm-maintenance.log 2>&1 &`
+- 진행 중인 검사가 있으면 `apply`·`reboot` 모두 거부합니다. 검사가 중간에 끊기면
+  실패로 기록되고 그 실패가 인시던트·경보로 이어지기 때문입니다. 정기 검사 시각을
+  피해 실행합니다.
+- `reboot`은 재부팅 뒤 사람 손 없이 서비스가 돌아올 조건(docker·containerd 자동 기동,
+  방화벽 규칙이 저장 파일에 있는지, 컨테이너 재시작 정책)을 먼저 확인하고, 하나라도
+  어긋나면 중단합니다.
+- 복귀 후 `check`로 커널이 올라갔는지, `docker compose ... ps`로 컨테이너가 전부
+  떴는지, VM 밖에서 `https://api.qaaimsync.com/health`가 응답하는지 확인합니다.
+- 새 커널로 부팅하지 못하면 OCI 콘솔의 시리얼 콘솔에서 GRUB 메뉴로 이전 커널을
+  고릅니다 — `apply`는 아무것도 제거하지 않으므로 이전 커널이 남아 있습니다.
+
 ## 11. 백업
 
 하루 1회 DB 백업(로컬 + 오프박스)을 사용합니다. 계층 구조·복구 절차·리허설 기준은
@@ -321,10 +352,27 @@ scripts/monitor-vm-health.sh test   # 발송 경로 확인
   echo '*/15 * * * * $HOME/AIM/scripts/monitor-metrics.sh >> $HOME/backups/aim/health.log 2>&1' ) | crontab -
 ```
 
-VM 밖 감시는 GitHub Actions `uptime` 워크플로가 맡습니다(15분 주기로 웹·API를
-외부에서 프로브). VM이 통째로 죽으면 위의 크론 경보도 같이 죽는데, 그 경우를
-잡는 것이 이 워크플로입니다. Discord 경보까지 받으려면 저장소 시크릿
-`OPS_WEBHOOK_URL`에 같은 webhook URL을 넣습니다(없으면 GitHub 실패 알림만).
+### VM 밖 감시
+
+위의 두 크론은 VM 안에서 돕니다. VM이 통째로 죽으면 경보도 같이 죽으므로, VM 유실은
+반드시 VM 밖에서 봐야 합니다. 두 줄로 둡니다.
+
+1. **1차 — 외부 업타임 모니터**(UptimeRobot 무료, 5분 간격). 저장소 활동과 무관하게
+   돕니다. 모니터는 두 개가 필요합니다: `https://qaaimsync.com`(웹)과
+   `https://api.qaaimsync.com/health`(API). 웹만 등록하면 API만 죽은 경우를 놓칩니다.
+2. **2차 — GitHub Actions `uptime` 워크플로.** 같은 두 주소를 프로브하고, 저장소 시크릿
+   `OPS_WEBHOOK_URL`에 webhook URL이 있으면 Discord로도 알립니다(없으면 GitHub 실패
+   메일만).
+
+2차를 1차로 믿으면 안 됩니다. GitHub은 스케줄 실행을 보장하지 않습니다 — cron은
+15분(하루 96회)인데 2026-12-03 실측으로는 8월 하루 22회에서 12월 초 하루 1회까지
+줄어 있었습니다. 저장소에 커밋이 없던 넉 달과 겹칩니다(인과는 확인하지 못했습니다).
+공개 저장소는 무활동 60일이면 예약 워크플로가 비활성화되기도 합니다. 저장소를 비워
+둘수록 감시가 느슨해지는 구조입니다.
+
+두 줄 모두 방치하면 조용히 멈출 수 있는 외부 계정에 걸려 있으므로, 분기 점검 때 함께
+확인합니다: 업타임 모니터가 켜져 있고 최근 응답이 기록되는지, GitHub Actions 탭에서
+`uptime`의 마지막 실행이 언제인지.
 
 ### 수동 백업
 

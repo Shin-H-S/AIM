@@ -8,4 +8,4 @@
 
 - [0001. 알림 채널: 이메일 유지 + Slack/Discord webhook 추가](0001-alert-channels-email-and-webhook.md) (2026-07-08)
 - [0002. 조사 에이전트 자동 운영 승격 — 게이트 판정](0002-agent-auto-investigation-gate.md) (2026-07-27)
-- [0003. 노이즈를 아는 회귀 판정 — "직전보다 낮다"가 아니라 "평소를 벗어났다"](0003-noise-aware-regression-judgment.md) (2026-12-03, 제안 — 승인 대기)
+- [0003. 노이즈를 아는 회귀 판정 — "직전보다 낮다"가 아니라 "평소를 벗어났다"](0003-noise-aware-regression-judgment.md) (2026-12-04)

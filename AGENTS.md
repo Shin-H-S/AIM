@@ -195,6 +195,8 @@ Long-running scans must not execute inside the FastAPI request process.
 * Calculate score and metric changes
 * Highlight improvements and regressions
 
+A regression or improvement is judged against the project's usual range (median of the last 7 runs, tolerance learned from the last 28), not against the previous run alone — measurements fluctuate on their own. The judgment is made once, when the score is calculated, and stored with it; every consumer reads the stored judgment. Previous-run and baseline deltas are kept as facts and shown without verdict colors. See [docs/architecture/regression-judgment.md](docs/architecture/regression-judgment.md).
+
 #### AI diagnosis
 
 The AI report must include:

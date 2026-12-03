@@ -124,7 +124,7 @@ CheckRun 생성은 프로젝트가 도메인 검증된 경우에만 허용됩니
 
 큐 등록에 실패하면 check run을 `FAILED`로 기록하고 `503`과 `{"detail": "Scan queue is unavailable."}`를 반환합니다.
 
-현재 worker는 task를 소비하면 check run을 `RUNNING`으로 전환한 뒤 HTTP availability scanner, SSL inspection, Lighthouse mobile scan을 실행합니다. 최종 HTTP 상태가 2xx 또는 3xx이고 HTTPS 인증서가 유효하며 Lighthouse 실행이 성공하면 `COMPLETED`, timeout·connection failure·차단된 redirect·4xx·5xx·인증서 검증 실패·인증서 만료·Lighthouse 실행 실패는 `FAILED`로 기록합니다. CheckRun 생성 시 active scenario별 linked ScenarioRun도 함께 생성됩니다. scanner 결과와 해당 CheckRun에 연결된 terminal ScenarioRun 결과를 기준으로 결정론적 score와 deployment risk를 계산하고, 같은 프로젝트의 직전 terminal check run이 있으면 주요 지표 delta를 저장합니다.
+현재 worker는 task를 소비하면 check run을 `RUNNING`으로 전환한 뒤 HTTP availability scanner, SSL inspection, Lighthouse mobile scan을 실행합니다. 최종 HTTP 상태가 2xx 또는 3xx이고 HTTPS 인증서가 유효하며 Lighthouse 실행이 성공하면 `COMPLETED`, timeout·connection failure·차단된 redirect·4xx·5xx·인증서 검증 실패·인증서 만료·Lighthouse 실행 실패는 `FAILED`로 기록합니다. CheckRun 생성 시 active scenario별 linked ScenarioRun도 함께 생성됩니다. scanner 결과와 해당 CheckRun에 연결된 terminal ScenarioRun 결과를 기준으로 결정론적 score와 deployment risk를 계산하고, 같은 프로젝트의 직전 terminal check run이 있으면 주요 지표 delta를 저장합니다. 회귀 여부는 직전 run과의 차이가 아니라 [평소 대비 회귀 판정](../architecture/regression-judgment.md)으로 정하며, 그 판정은 score와 함께 저장합니다.
 
 ### `GET /projects/{project_id}/check-runs`
 
@@ -144,8 +144,8 @@ check run 단건을 조회합니다. Polling 클라이언트는 이 API를 반�
 - `availability_result`: HTTP availability scan 결과. 아직 worker가 결과를 저장하지 않았다면 `null`입니다.
 - `ssl_result`: SSL inspection 결과. HTTP scan이 실패했거나 아직 SSL 검사가 실행되지 않았다면 `null`입니다.
 - `lighthouse_result`: Lighthouse mobile scan 결과. HTTP/SSL 단계가 실패했거나 아직 Lighthouse가 실행되지 않았다면 `null`입니다.
-- `score_result`: scanner 결과와 해당 CheckRun에 연결된 terminal ScenarioRun 결과 기준의 결정론적 score와 deployment risk입니다. 아직 계산 전이면 `null`입니다. linked ScenarioRun이 없거나 아직 terminal 상태가 아니면 `functional_stability_score`는 `null`입니다.
-- `comparison_result`: 같은 프로젝트의 직전 terminal run 대비 score, response time, Lighthouse performance delta입니다. 비교 가능한 이전 run이 없으면 `null`입니다.
+- `score_result`: scanner 결과와 해당 CheckRun에 연결된 terminal ScenarioRun 결과 기준의 결정론적 score와 deployment risk입니다. 아직 계산 전이면 `null`입니다. linked ScenarioRun이 없거나 아직 terminal 상태가 아니면 `functional_stability_score`는 `null`입니다. `score_breakdown.regression`에는 점수를 계산할 때 내린 [평소 대비 회귀 판정](../architecture/regression-judgment.md)이 들어 있습니다(판정한 카테고리마다 `status`, `current`, `baseline`, `delta`, `tolerance`, `history_count`). 이 규칙 이전에 채점된 검사에는 이 블록이 없습니다.
+- `comparison_result`: 같은 프로젝트의 직전 terminal run 대비 score, response time, Lighthouse performance delta입니다. 비교 가능한 이전 run이 없으면 `null`입니다. 사실 기록이며 회귀 여부의 판정이 아닙니다 — 판정은 `score_result.score_breakdown.regression`에 있습니다.
 - `artifacts`: CheckRun에서 생성된 artifact metadata 목록입니다. 현재는 Lighthouse raw JSON의 `storage_backend`, `storage_path`, `content_type`, `size_bytes`, `checksum_sha256`을 포함합니다.
 - `linked_scenario_runs`: CheckRun 생성 시 함께 만들어진 ScenarioRun 목록입니다. 각 항목은 ScenarioRun id, scenario id, 상태, 실행 시간, 실패 사유를 포함합니다.
 

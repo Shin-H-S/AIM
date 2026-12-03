@@ -220,6 +220,8 @@ scenario run 단건과 step result, console error, failed network request 목록
 
 현재 worker는 저장된 step을 Playwright 브라우저에서 순서대로 실행합니다. `navigate`, `click`, `fill`, `wait`, `assert_element_exists`, `assert_text_exists`, `assert_url`, `take_screenshot` action을 지원합니다. `navigate` 대상과 브라우저의 HTTP/HTTPS 요청 URL은 실행 전 SSRF-safe 검증을 수행합니다.
 
+`assert_element_exists`, `assert_text_exists`, `assert_url`은 한 번만 확인하지 않고, 조건이 충족될 때까지 step의 `timeout_ms`(없으면 10초) 동안 다시 확인합니다. `navigate`는 load 이벤트까지만 기다리므로, 그 뒤 클라이언트에서 그려지는 화면(하이드레이션 뒤 렌더)을 단언이 놓치지 않게 하기 위해서입니다. 조건이 이미 충족돼 있으면 즉시 통과하고, 끝내 충족되지 않으면 `timeout_ms`가 지난 뒤 실패합니다.
+
 critical step이 실패하면 해당 step은 `FAILED`, 이후 step은 `SKIPPED`로 기록하고 scenario run은 `FAILED`가 됩니다. non-critical step 실패는 step result에는 `FAILED`로 남기지만 전체 scenario run은 계속 진행합니다. CheckRun에서 생성된 ScenarioRun은 `check_run_id`를 포함합니다. 실패한 step은 screenshot artifact가 저장된 경우 `failure_screenshot_artifact_id`를 포함합니다.
 
 브라우저의 `console.error`는 `console_errors`에 저장됩니다. failed network request는 `network_failures`에 저장됩니다. 실패 screenshot 파일은 local artifact로 저장하고 DB에는 metadata와 path만 기록합니다. evidence message와 URL에 포함될 수 있는 token/password/API key 형태의 값은 저장 전에 마스킹하며, SSRF-safe 검증을 통과하지 못한 URL은 `[blocked-url]`로 저장합니다.

@@ -18,6 +18,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 from fractions import Fraction
 from typing import Any, Final
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.orm import InstrumentedAttribute, Session
+
+from aim_api.models.check_run import CheckRun, CheckRunStatus
+from aim_api.models.scanner_result import LighthouseResult, ScoreResult
 
 REGRESSION_RULE: Final = "usual-range-v1"
 
@@ -172,6 +179,69 @@ def judge_categories(
             judgments.append(judgment)
 
     return judgments
+
+
+# 이력에 넣는 "비교 가능한 검사"의 상태. 직전 비교
+# (run_comparisons.get_previous_comparable_check_run)와 같은 정의다.
+COMPARABLE_CHECK_RUN_STATUSES: Final[tuple[str, ...]] = (
+    CheckRunStatus.COMPLETED.value,
+    CheckRunStatus.FAILED.value,
+    CheckRunStatus.CANCELLED.value,
+)
+
+CATEGORY_SCORE_COLUMNS: Final[dict[str, InstrumentedAttribute[int | None]]] = {
+    "availability": ScoreResult.availability_score,
+    "functional_stability": ScoreResult.functional_stability_score,
+    "web_performance": ScoreResult.web_performance_score,
+    "accessibility": ScoreResult.accessibility_score,
+    "seo_basic_quality": ScoreResult.seo_basic_quality_score,
+}
+
+
+def load_category_history(
+    session: Session,
+    *,
+    project_id: UUID,
+    check_run_id: UUID,
+) -> dict[str, list[int]]:
+    """이 검사보다 먼저 만들어진 검사에서 카테고리별 유효한 점수 최신 28개를 읽는다.
+
+    유효하지 않은 값(점수가 없는 검사, Lighthouse 실패로 0점 처리된 값)은 건너뛰고
+    더 과거로 거슬러 올라가 28개를 채운다. 검사 28건을 먼저 고른 뒤 그 안에서 빼는 것이
+    아니다 — 그래야 긴 장애 뒤의 첫 복구 검사가 장애 전의 평소 수준과 비교된다.
+    결과는 오래된 것 → 최신 순이다.
+    """
+    history: dict[str, list[int]] = {key: [] for key in JUDGED_CATEGORY_KEYS}
+    current_check_run = session.get(CheckRun, check_run_id)
+    if current_check_run is None:
+        return history
+
+    for key in JUDGED_CATEGORY_KEYS:
+        score_column = CATEGORY_SCORE_COLUMNS[key]
+        statement = (
+            select(score_column)
+            .select_from(CheckRun)
+            .join(ScoreResult, ScoreResult.check_run_id == CheckRun.id)
+            .where(
+                CheckRun.project_id == project_id,
+                CheckRun.id != check_run_id,
+                CheckRun.status.in_(COMPARABLE_CHECK_RUN_STATUSES),
+                CheckRun.created_at < current_check_run.created_at,
+                score_column.is_not(None),
+            )
+        )
+        if key in LIGHTHOUSE_CATEGORY_KEYS:
+            statement = statement.outerjoin(
+                LighthouseResult,
+                LighthouseResult.check_run_id == CheckRun.id,
+            ).where(LighthouseResult.is_successful.is_not(False))
+
+        newest_first = session.scalars(
+            statement.order_by(CheckRun.created_at.desc(), CheckRun.id.desc()).limit(HISTORY_WINDOW)
+        )
+        history[key] = [score for score in newest_first if score is not None][::-1]
+
+    return history
 
 
 def build_regression_breakdown(judgments: Sequence[CategoryJudgment]) -> dict[str, Any]:

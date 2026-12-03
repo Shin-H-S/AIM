@@ -216,7 +216,9 @@ def test_record_score_result_stores_score_breakdown_with_deductions_and_gate(
 
     breakdown = result.score_breakdown
     assert breakdown is not None
-    assert breakdown["version"] == 1
+    assert breakdown["version"] == 2
+    # 첫 검사이고 Lighthouse도 실패했다 — 판정한 카테고리가 없다.
+    assert breakdown["regression"] == {"rule": "usual-range-v1", "categories": []}
 
     breakdown_by_key = {category["key"]: category for category in breakdown["categories"]}
     availability = breakdown_by_key["availability"]

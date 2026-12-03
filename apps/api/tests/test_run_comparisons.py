@@ -313,14 +313,16 @@ def test_compute_baseline_comparison_uses_pinned_baseline(session: Session) -> N
     assert comparison.comparison_type == "baseline"
     assert comparison.check_run_id == target_run.id
     assert comparison.baseline_check_run_id == baseline_run.id
-    # 세 번째 검사는 직전(두 번째) 검사 대비 성능이 하락해 회귀 안정성 90점이 반영된다.
-    assert comparison.overall_score_delta == 2
+    # 기준점 92점((100×25 + 80×20 + 95×10 + 90×5) / 60) → 세 번째 검사 96점.
+    # 세 번째 검사의 성능 90은 직전(95)보다 낮지만, 이력이 [80, 95]라 평소 흔들림 안이다
+    # (ADR 0003) — 회귀 안정성 100점이 반영된다: (… + 90×20 + … + 100×10) / 70.
+    assert comparison.overall_score_delta == 4
     assert comparison.web_performance_score_delta == 10
     assert comparison.performance_score_delta == 10
     assert comparison.response_time_delta_ms == -200
     assert comparison.deployment_risk_changed is False
     assert comparison.current_deployment_risk == comparison.baseline_deployment_risk
-    assert comparison.summary == "종합 점수 2점 개선. 응답 시간 200ms 빨라짐."
+    assert comparison.summary == "종합 점수 4점 개선. 응답 시간 200ms 빨라짐."
     assert session.scalars(select(RunComparison)).all() == []
 
 

@@ -1,7 +1,7 @@
 # 백업 복구 런북
 
 운영 데이터(단일 VM, Docker Compose — 2026-07-17부터 오라클 클라우드 도쿄 A1)의 백업 구조와 복구 절차.
-마지막 리허설: **2026-07-29 (성공, 오라클 — DB + 아티팩트 아카이브)**.
+마지막 리허설: **2026-12-03 (성공, 오라클 — DB + 아티팩트 아카이브)**.
 
 ## 백업 구조
 
@@ -139,3 +139,4 @@ scripts/restore-rehearsal.sh <덤프.sql.gz>
 |---|---|---|
 | 2026-07-14 | aim-20260713-180001.sql.gz (208K) | 성공 — 오류 0, alembic `20260713_0031`, 테이블 21, projects/users 운영 일치, check_runs 159(운영 164, 시점 차 5건) |
 | 2026-07-29 | aim-20260729-180001.sql.gz (408K) | 성공(scripts/restore-rehearsal.sh, 5초) — 오류 0, alembic `20260728_0038`=헤드, users 6·projects 5·check_runs 287·artifacts 141 전부 운영 일치, 아티팩트 아카이브 26M/296파일 무결 |
+| 2026-12-03 | aim-20261202-180001.sql.gz (832K) | 성공(scripts/restore-rehearsal.sh, 4초) — 오류 0, alembic `20260728_0038`=헤드, users 6·projects 6·artifacts 61 운영 일치, check_runs 814(운영 817, 시점 차 3건), 아티팩트 아카이브 8.4M/63파일 무결. 넉 달 무인 운영 뒤 첫 리허설 |

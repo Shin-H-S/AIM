@@ -110,6 +110,7 @@ AIM은 회귀를 "직전 검사보다 낮다"가 아니라 **"그 프로젝트�
 | 회귀 안정성 점수 | 회귀로 판정된 카테고리만 감점 | `score_results.regression_stability_score_with_reasons` |
 | AI 진단 입력 | 판정한 카테고리가 있으면 근거 항목 `regression-judgment`를 만들고, 회귀가 있으면 경고문 `usual-range-regression` 하나를 만든다 | `ai_diagnosis_inputs` |
 | AI 리포트 | 개선/회귀 영역은 판정이 개선/회귀인 카테고리만. 이상 없는 정기 검사의 LLM 서술 생략도 이 경고문 유무를 따른다 | `ai_diagnosis_reports`, `ai_reports.should_skip_llm_narrative` |
+| LLM 서술 | 프롬프트가 회귀·개선은 판정(근거 항목 `regression-judgment`와 리포트의 개선/회귀 영역)만이 정한다고 지시한다. 직전 대비 차이는 숫자로 인용할 수 있지만 회귀·개선·원인으로 서술하지 않는다 | `ai_report_narratives.NARRATIVE_SYSTEM_PROMPT` |
 | 배포 요약 webhook | `회귀 판정: 없음 (5개 항목 평소 범위)` 또는 `회귀 판정: 웹 성능 -9 (평소 93)` 한 줄. 판정이 없으면 줄을 넣지 않는다 | `deploy_summaries.build_regression_judgment_line` |
 | 결과 페이지 | 변화 카드의 "평소 대비" 줄(색은 이 줄에만 쓴다), 점수 카드의 회귀 안정성 사유와 설명 | `apps/web/lib/regressionJudgment.ts`, `apps/web/lib/scoreBreakdown.ts` |
 
@@ -135,5 +136,5 @@ AIM은 회귀를 "직전 검사보다 낮다"가 아니라 **"그 프로젝트�
     감지율을 단언하는 보정 테스트. 상수를 바꾸면 이 테스트가 그 대가를 보여 줍니다
   - `apps/api/tests/test_regression_history.py` — 이력 조회(무효 검사를 건너뛰고 유효 값 28개 채우기)
   - `apps/api/tests/test_regression_stability.py` — 점수 반영과 PostgreSQL 통합(이어지는 하락,
-    다시 채점해도 자기 자신을 이력으로 쓰지 않는 것)
+    다시 채점할 때 자기 자신을 이력으로 쓰지 않고 판정을 덮어쓰는 것)
   - `apps/web/lib/regressionJudgment.test.ts` — 화면 줄 구성과 깨진 판정 처리

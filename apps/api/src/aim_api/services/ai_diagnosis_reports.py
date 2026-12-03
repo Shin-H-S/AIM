@@ -14,6 +14,12 @@ from aim_api.schemas.ai_diagnosis import (
     AIDiagnosisStatementType,
 )
 from aim_api.schemas.check_run import ScoreResultRead
+from aim_api.services.regression_judgments import (
+    CategoryJudgment,
+    RegressionStatus,
+    describe_judgment,
+    read_regression_judgments,
+)
 
 ReportGrade = Literal["A", "B", "C", "D", "F"]
 
@@ -30,7 +36,7 @@ ISSUE_IMPACT_BY_CATEGORY: Final[dict[str, str]] = {
     "deployment_risk": "결정론 스코어링 기준으로 이번 배포는 위험할 수 있습니다.",
     "functional_stability": "핵심 브라우저 흐름에서 사용자가 막힐 수 있습니다.",
     "network": "브라우저 요청이 완료되지 않아 테스트한 흐름이 실패할 수 있습니다.",
-    "regression": "최신 검사가 기준보다 나빠져 검토가 필요합니다.",
+    "regression": "최신 검사가 평소 수준보다 나빠져 검토가 필요합니다.",
     "ssl": "사용자에게 브라우저 보안 경고가 표시되거나 보안 연결이 실패할 수 있습니다.",
     "unknown_cause": "드러난 증상은 확인됐지만 근본 원인은 확정되지 않았습니다.",
     "web_quality": "로딩 품질이 저하되거나 품질 검사가 불완전할 수 있습니다.",
@@ -43,7 +49,7 @@ ISSUE_ACTION_BY_CATEGORY: Final[dict[str, str]] = {
     "deployment_risk": "결정론 게이트 사유를 해소하기 전에는 이 배포를 안전하다고 판단하지 마세요.",
     "functional_stability": "시나리오를 다시 실행하고 실패한 스텝 근거부터 확인하세요.",
     "network": "실패한 브라우저 요청을 확인하고 관련 엔드포인트 동작을 점검하세요.",
-    "regression": "이번 검사를 기준과 비교해 회귀를 수용할지 판단하세요.",
+    "regression": "이번 검사를 평소 수준과 비교해 회귀를 수용할지 판단하세요.",
     "ssl": "인증서 유효성과 만료일, HTTPS 설정을 점검하세요.",
     "unknown_cause": "같은 시간대의 서버 로그나 텔레메트리를 확인해 근거와 대조하세요.",
     "web_quality": "Lighthouse 산출물을 확인하고 영향이 큰 진단부터 수정하세요.",
@@ -169,98 +175,66 @@ def build_score_based_issue(report_score: AIDiagnosisReportScore) -> AIDiagnosis
 def build_report_changes(
     diagnosis_input: AIDiagnosisInput,
 ) -> tuple[list[AIDiagnosisReportChange], list[AIDiagnosisReportChange]]:
-    comparison = diagnosis_input.comparison_result
-    if comparison is None:
-        return [], []
+    """개선/회귀 영역은 저장된 평소 대비 판정에서만 만든다.
 
+    직전 검사 대비 변화(종합 점수·응답 시간 등)는 사실로만 남기고 영역으로 올리지 않는다 —
+    측정 노이즈가 매번 "회귀한 영역"으로 보이던 원인이었다(ADR 0003).
+    """
+    judgments = read_input_judgments(diagnosis_input)
     evidence_ids = find_evidence_ids(
         diagnosis_input,
-        kind=AIDiagnosisEvidenceKind.RUN_COMPARISON,
+        kind=AIDiagnosisEvidenceKind.REGRESSION_JUDGMENT,
     )
-    if not evidence_ids:
+    if not judgments or not evidence_ids:
         return [], []
 
-    metrics: tuple[tuple[str, str, int | None, bool], ...] = (
-        ("overall_score", "종합 점수", comparison.overall_score_delta, True),
-        ("availability_score", "가용성 점수", comparison.availability_score_delta, True),
-        ("web_performance_score", "웹 성능 점수", comparison.web_performance_score_delta, True),
-        ("accessibility_score", "접근성 점수", comparison.accessibility_score_delta, True),
-        (
-            "seo_basic_quality_score",
-            "SEO/기본 품질 점수",
-            comparison.seo_basic_quality_score_delta,
-            True,
-        ),
-        ("response_time_ms", "응답 시간", comparison.response_time_delta_ms, False),
-        (
-            "performance_score",
-            "Lighthouse 성능 점수",
-            comparison.performance_score_delta,
-            True,
-        ),
-    )
-
-    improved_areas: list[AIDiagnosisReportChange] = []
-    regressed_areas: list[AIDiagnosisReportChange] = []
-    for metric_name, label, delta, higher_is_better in metrics:
-        if delta is None or delta == 0:
-            continue
-
-        is_improvement = delta > 0 if higher_is_better else delta < 0
-        change = build_report_change(
-            metric_name=metric_name,
-            label=label,
-            delta=delta,
-            evidence_ids=evidence_ids,
-            is_improvement=is_improvement,
-        )
-        if is_improvement:
-            improved_areas.append(change)
-        else:
-            regressed_areas.append(change)
-
+    improved_areas = [
+        build_report_change(judgment, evidence_ids=evidence_ids, direction="improved")
+        for judgment in judgments
+        if judgment.status == RegressionStatus.IMPROVED
+    ]
+    regressed_areas = [
+        build_report_change(judgment, evidence_ids=evidence_ids, direction="regressed")
+        for judgment in judgments
+        if judgment.status == RegressionStatus.REGRESSED
+    ]
     return improved_areas[:20], regressed_areas[:20]
 
 
 def build_report_change(
+    judgment: CategoryJudgment,
     *,
-    metric_name: str,
-    label: str,
-    delta: int,
     evidence_ids: list[str],
-    is_improvement: bool,
+    direction: Literal["improved", "regressed"],
 ) -> AIDiagnosisReportChange:
-    direction = "improved" if is_improvement else "regressed"
-    if metric_name == "response_time_ms":
-        amount = f"{abs(delta)}ms"
-        verb = "빨라졌습니다" if is_improvement else "느려졌습니다"
-    else:
-        amount = f"{abs(delta)}점"
-        verb = "개선되었습니다" if is_improvement else "하락했습니다"
+    metric_name = f"{judgment.key}_score"
     return AIDiagnosisReportChange(
         id=f"{metric_name}-{direction}",
         category="regression",
-        summary=f"{label}{korean_subject_particle(label)} 기준 대비 {amount} {verb}.",
+        summary=describe_judgment(judgment),
         evidence_ids=evidence_ids,
         metric_name=metric_name,
-        delta=delta,
+        previous_value=judgment.baseline,
+        current_value=judgment.current,
+        delta=judgment.delta,
     )
 
 
-def korean_subject_particle(word: str) -> str:
-    """마지막 글자의 받침 유무로 주격 조사(이/가)를 고른다."""
-    last = word[-1]
-    if "가" <= last <= "힣" and (ord(last) - ord("가")) % 28 > 0:
-        return "이"
-    return "가"
+def read_input_judgments(diagnosis_input: AIDiagnosisInput) -> list[CategoryJudgment] | None:
+    score_result = diagnosis_input.score_result
+    if score_result is None:
+        return None
+
+    return read_regression_judgments(score_result.score_breakdown)
 
 
 def build_generation_warnings(diagnosis_input: AIDiagnosisInput) -> list[str]:
     warnings: list[str] = []
-    if diagnosis_input.comparison_result is None:
-        warnings.append("실행 비교가 없어 개선/회귀 영역이 비어 있습니다.")
-    elif not find_evidence_ids(diagnosis_input, kind=AIDiagnosisEvidenceKind.RUN_COMPARISON):
-        warnings.append("실행 비교는 있었지만 비교 근거 항목이 제공되지 않았습니다.")
+    if not read_input_judgments(diagnosis_input):
+        # 첫 검사이거나, 새 판정 규칙 이전에 채점된 검사다.
+        warnings.append("평소 대비 판정이 없어 개선/회귀 영역이 비어 있습니다.")
+    elif not find_evidence_ids(diagnosis_input, kind=AIDiagnosisEvidenceKind.REGRESSION_JUDGMENT):
+        warnings.append("평소 대비 판정은 있었지만 근거 항목이 제공되지 않았습니다.")
 
     return warnings
 

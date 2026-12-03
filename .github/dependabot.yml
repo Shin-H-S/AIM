@@ -45,6 +45,14 @@ updates:
       time: "20:00"
       timezone: "Asia/Seoul"
     open-pull-requests-limit: 3
+    # postgres 메이저는 이미지 태그만 올려서는 안 된다 — 메이저 사이에는 데이터
+    # 디렉토리가 호환되지 않아, 태그만 바꾸면 운영 DB가 기동하지 못한다. CI는
+    # 빈 DB로 돌기 때문에 이 PR에 초록불을 준다(실제로 17→18 PR이 그랬다).
+    # 메이저 상향은 덤프·복원을 동반하는 의도적 작업으로만 한다
+    # (docs/deployment/restore-runbook.md 절차 A).
+    ignore:
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "docker"
     directories:

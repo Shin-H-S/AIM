@@ -1,0 +1,265 @@
+import { describe, expect, it } from "vitest";
+import type { RegressionJudgmentCategory, ScoreBreakdown, ScoreBreakdownReason } from "./api";
+import { buildFactDeltaText, buildUsualRangeRow } from "./regressionJudgment";
+
+const JUDGED_KEYS = [
+  "availability",
+  "functional_stability",
+  "web_performance",
+  "accessibility",
+  "seo_basic_quality"
+];
+
+function judged(
+  key: string,
+  overrides: Partial<RegressionJudgmentCategory> = {}
+): RegressionJudgmentCategory {
+  return {
+    key,
+    status: "within_usual_range",
+    current: 100,
+    baseline: 100,
+    delta: 0,
+    tolerance: 0,
+    history_count: 28,
+    ...overrides
+  };
+}
+
+const webPerformanceRegressed = judged("web_performance", {
+  status: "regressed",
+  current: 84,
+  baseline: 93,
+  delta: -9,
+  tolerance: 6
+});
+
+// 다섯 카테고리를 모두 판정한 breakdown. `replacements`에 준 항목이 같은 key의 자리를 대신한다.
+function allJudged(...replacements: RegressionJudgmentCategory[]): RegressionJudgmentCategory[] {
+  return JUDGED_KEYS.map(
+    (key) => replacements.find((replacement) => replacement.key === key) ?? judged(key)
+  );
+}
+
+function breakdownWith(
+  regression: unknown,
+  regressionReasons: ScoreBreakdownReason[] = [{ code: "no_usual_range_regressions", compared: 5 }]
+): ScoreBreakdown {
+  return {
+    version: 2,
+    categories: [
+      { key: "availability", weight: 25, score: 100, reasons: [{ code: "all_checks_passed" }] },
+      { key: "regression_stability", weight: 10, score: 100, reasons: regressionReasons }
+    ],
+    gate: null,
+    overall: { score: 98, evaluated_weight: 100, grade_before_gate: "A" },
+    // score_breakdown은 자유 JSON이라 서버가 보낸 모양이 타입과 다를 수 있다.
+    regression: regression as ScoreBreakdown["regression"]
+  };
+}
+
+function judgedBreakdown(categories: RegressionJudgmentCategory[]): ScoreBreakdown {
+  return breakdownWith({ rule: "usual-range-v1", categories });
+}
+
+describe("buildUsualRangeRow", () => {
+  it("shows a regressed category as a chip and counts the rest", () => {
+    expect(buildUsualRangeRow(judgedBreakdown(allJudged(webPerformanceRegressed)))).toEqual({
+      kind: "judged",
+      chips: [
+        { key: "web_performance", tone: "regressed", text: "웹 성능 -9 회귀 · 평소 93, 허용 ±6" }
+      ],
+      rest: "그 외 4개 항목 평소 범위"
+    });
+  });
+
+  it("says every category is within the usual range when nothing stands out", () => {
+    expect(buildUsualRangeRow(judgedBreakdown(allJudged()))).toEqual({
+      kind: "judged",
+      chips: [],
+      rest: "5개 항목 모두 평소 범위"
+    });
+  });
+
+  it("shows an improved category as a chip with its own tone", () => {
+    const improved = judged("accessibility", {
+      status: "improved",
+      current: 95,
+      baseline: 90,
+      delta: 5
+    });
+
+    expect(buildUsualRangeRow(judgedBreakdown(allJudged(improved)))).toEqual({
+      kind: "judged",
+      chips: [{ key: "accessibility", tone: "improved", text: "접근성 +5 개선 · 평소 90, 허용 ±0" }],
+      rest: "그 외 4개 항목 평소 범위"
+    });
+  });
+
+  it("keeps the judged order when several categories stand out", () => {
+    const accessibilityRegressed = judged("accessibility", {
+      status: "regressed",
+      current: 95,
+      baseline: 100,
+      delta: -5
+    });
+
+    const row = buildUsualRangeRow(
+      judgedBreakdown(allJudged(accessibilityRegressed, webPerformanceRegressed))
+    );
+
+    expect(row.kind === "judged" && row.chips.map((chip) => chip.key)).toEqual([
+      "web_performance",
+      "accessibility"
+    ]);
+    expect(row.kind === "judged" && row.rest).toBe("그 외 3개 항목 평소 범위");
+  });
+
+  it("has nothing to add when the only judged category regressed", () => {
+    expect(buildUsualRangeRow(judgedBreakdown([webPerformanceRegressed]))).toEqual({
+      kind: "judged",
+      chips: [
+        { key: "web_performance", tone: "regressed", text: "웹 성능 -9 회귀 · 평소 93, 허용 ±6" }
+      ],
+      rest: null
+    });
+  });
+
+  it("does not say 'all' about a single judged category", () => {
+    expect(buildUsualRangeRow(judgedBreakdown([judged("availability")]))).toEqual({
+      kind: "judged",
+      chips: [],
+      rest: "1개 항목 평소 범위"
+    });
+  });
+
+  it("never shows a tolerance at or above the drop that was flagged", () => {
+    // 서버는 허용폭 4.88을 넘는 5점 하락을 회귀로 판정했다. 반올림해 "±4.9"나 "±5"로
+    // 보이면 판정과 모순돼 보인다.
+    const flagged = judged("web_performance", {
+      status: "regressed",
+      current: 88,
+      baseline: 93,
+      delta: -5,
+      tolerance: 4.88
+    });
+
+    const row = buildUsualRangeRow(judgedBreakdown([flagged]));
+
+    expect(row.kind === "judged" && row.chips[0].text).toBe("웹 성능 -5 회귀 · 평소 93, 허용 ±4.8");
+  });
+
+  it("explains the first run instead of showing an empty row", () => {
+    const breakdown = breakdownWith({ rule: "usual-range-v1", categories: [] }, [
+      { code: "no_previous_run" }
+    ]);
+
+    expect(buildUsualRangeRow(breakdown)).toEqual({
+      kind: "message",
+      text: "비교할 이전 검사가 없습니다 — 두 번째 검사부터 표시됩니다"
+    });
+  });
+
+  it("explains a run that has history but nothing comparable this time", () => {
+    const breakdown = breakdownWith({ rule: "usual-range-v1", categories: [] }, [
+      { code: "no_comparable_categories" }
+    ]);
+
+    expect(buildUsualRangeRow(breakdown)).toEqual({
+      kind: "message",
+      text: "이번 검사에는 평소와 비교할 수 있는 항목이 없습니다"
+    });
+  });
+
+  it("hides the row for runs scored before the usual-range rule", () => {
+    const legacy: ScoreBreakdown = {
+      version: 1,
+      categories: [],
+      gate: null,
+      overall: { score: 98, evaluated_weight: 100, grade_before_gate: "A" }
+    };
+
+    expect(buildUsualRangeRow(legacy)).toEqual({ kind: "hidden" });
+    expect(buildUsualRangeRow(null)).toEqual({ kind: "hidden" });
+    expect(buildUsualRangeRow(undefined)).toEqual({ kind: "hidden" });
+  });
+
+  it.each([
+    ["regression is null", null],
+    ["regression is not an object", "usual-range-v1"],
+    ["the rule is unknown", { rule: "some-future-rule", categories: [] }],
+    ["categories is missing", { rule: "usual-range-v1" }],
+    ["categories is not an array", { rule: "usual-range-v1", categories: "none" }],
+    ["an entry is not an object", { rule: "usual-range-v1", categories: ["web_performance"] }],
+    [
+      "an entry lacks a field",
+      { rule: "usual-range-v1", categories: [{ key: "web_performance", status: "regressed" }] }
+    ],
+    [
+      "an entry has an unknown status",
+      { rule: "usual-range-v1", categories: [{ ...webPerformanceRegressed, status: "exploded" }] }
+    ],
+    [
+      "an entry has a non-numeric value",
+      { rule: "usual-range-v1", categories: [{ ...webPerformanceRegressed, baseline: "93" }] }
+    ],
+    [
+      "an entry has a non-finite tolerance",
+      { rule: "usual-range-v1", categories: [{ ...webPerformanceRegressed, tolerance: null }] }
+    ]
+  ])("hides the row instead of crashing when %s", (_label, regression) => {
+    expect(buildUsualRangeRow(breakdownWith(regression))).toEqual({ kind: "hidden" });
+  });
+});
+
+describe("buildFactDeltaText", () => {
+  const noChange = {
+    overall_score_delta: 0,
+    availability_score_delta: 0,
+    performance_score_delta: null,
+    web_performance_score_delta: 0,
+    accessibility_score_delta: 0,
+    seo_basic_quality_score_delta: 0,
+    response_time_delta_ms: 0
+  };
+
+  it("lists changed metrics as plain signed numbers", () => {
+    expect(
+      buildFactDeltaText({
+        ...noChange,
+        overall_score_delta: -2,
+        performance_score_delta: -5,
+        web_performance_score_delta: -5,
+        response_time_delta_ms: 12
+      })
+    ).toBe("종합 -2 · 성능 -5 · 웹 성능 -5 · 응답 +12ms");
+  });
+
+  it("labels every score metric in a fixed order", () => {
+    expect(
+      buildFactDeltaText({
+        ...noChange,
+        overall_score_delta: 3,
+        availability_score_delta: -20,
+        accessibility_score_delta: 1,
+        seo_basic_quality_score_delta: -1,
+        response_time_delta_ms: -139
+      })
+    ).toBe("종합 +3 · 가용성 -20 · 접근성 +1 · SEO/품질 -1 · 응답 -139ms");
+  });
+
+  it("returns null when nothing changed", () => {
+    expect(buildFactDeltaText(noChange)).toBeNull();
+    expect(
+      buildFactDeltaText({
+        overall_score_delta: null,
+        availability_score_delta: null,
+        performance_score_delta: null,
+        web_performance_score_delta: null,
+        accessibility_score_delta: null,
+        seo_basic_quality_score_delta: null,
+        response_time_delta_ms: null
+      })
+    ).toBeNull();
+  });
+});

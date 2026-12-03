@@ -139,6 +139,31 @@ export type ScoreBreakdownReason = {
   compared?: number;
   total_drop?: number;
   regressed?: { category: string; drop: number }[];
+  // usual_range_regression(breakdown version 2) — 회귀로 판정한 카테고리 하나.
+  category?: string;
+  drop?: number;
+  baseline?: number;
+  tolerance?: number;
+};
+
+export type RegressionJudgmentStatus = "regressed" | "within_usual_range" | "improved";
+
+// 한 카테고리의 "평소 대비" 판정. baseline은 평소 수준(최근 7회 중앙값),
+// delta는 current - baseline, tolerance는 평소 흔들림으로 보는 허용폭이다.
+export type RegressionJudgmentCategory = {
+  key: string;
+  status: RegressionJudgmentStatus;
+  current: number;
+  baseline: number;
+  delta: number;
+  tolerance: number;
+  history_count: number;
+};
+
+export type RegressionJudgment = {
+  rule: string;
+  // 판정할 수 있었던 카테고리만 들어 있다. 프로젝트의 첫 검사는 빈 배열이다.
+  categories: RegressionJudgmentCategory[];
 };
 
 export type ScoreBreakdownCategory = {
@@ -166,6 +191,8 @@ export type ScoreBreakdown = {
     evaluated_weight: number;
     grade_before_gate: string;
   };
+  // 평소 대비 회귀 판정. version 2부터 있고, 그 이전에 채점된 검사에는 없다.
+  regression?: RegressionJudgment;
 };
 
 // score_breakdown은 자유 JSON이라 스키마가 구조를 모른다. 그 필드 하나만

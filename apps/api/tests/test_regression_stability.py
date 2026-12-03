@@ -593,3 +593,47 @@ def test_rescoring_a_run_does_not_use_itself_as_history(session: Session) -> Non
     assert judged_categories(first_pass)["availability"]["history_count"] == 3
     assert dict(second_pass.score_breakdown or {})["regression"] == first_regression
     assert second_pass.regression_stability_score == 60
+
+
+def test_rescoring_replaces_the_stored_judgment(session: Session) -> None:
+    project = create_project(session)
+    for hour in range(3):
+        record_run_with_score(session, project=project, hour=hour)
+    check_run = create_check_run(session, project=project, hour=3)
+    availability_result = record_availability(
+        session,
+        project=project,
+        check_run=check_run,
+        response_time_ms=1_500,
+    )
+
+    def score() -> ScoreResult:
+        return score_results.record_score_result(
+            session,
+            check_run_id=check_run.id,
+            project=project,
+            availability_result=availability_result,
+            ssl_result=None,
+            lighthouse_result=None,
+        )
+
+    first_pass = score()
+    # 두 번의 채점은 같은 ORM 객체를 돌려준다 — 첫 판정은 다시 채점하기 전에 꺼내 둔다.
+    first_status = judged_categories(first_pass)["availability"]["status"]
+    first_stability = first_pass.regression_stability_score
+
+    # 같은 검사의 입력이 바뀐 뒤 다시 채점한다. 운영에서는 연결된 시나리오가 끝날 때마다
+    # 일어나는 일이다 — 처음 판정이 남지 않고 마지막 채점의 판정으로 바뀌어야 한다.
+    availability_result.response_time_ms = 200
+    session.commit()
+    second_pass = score()
+
+    assert (first_status, first_stability) == ("regressed", 60)
+    availability = judged_categories(second_pass)["availability"]
+    assert availability["status"] == "within_usual_range"
+    assert availability["current"] == 100
+    assert availability["history_count"] == 3
+    assert second_pass.regression_stability_score == 100
+    assert regression_reasons(second_pass) == [
+        {"code": "no_usual_range_regressions", "compared": 1}
+    ]

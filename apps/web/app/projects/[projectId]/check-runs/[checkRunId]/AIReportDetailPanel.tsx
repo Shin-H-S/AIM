@@ -5,6 +5,10 @@ import {
   type AIReportIssue,
   type LighthouseTopAudit
 } from "@/lib/api";
+import {
+  REGRESSION_JUDGMENT_EVIDENCE_ID,
+  reportChangeReferenceLabel
+} from "@/lib/regressionJudgment";
 import { Metric } from "@/components/ui";
 
 const statementTypeLabels: Record<AIReportIssue["statement_type"], string> = {
@@ -167,7 +171,10 @@ function AIReportChangesCard({
                 값이 있는 항목만 보여준다. */}
             <dl className="mt-3 grid gap-3 text-sm text-slate-600 dark:text-slate-300 sm:grid-cols-3">
               {change.previous_value !== null && (
-                <Metric label="이전" value={formatReportValue(change.previous_value)} />
+                <Metric
+                  label={reportChangeReferenceLabel(change.evidence_ids)}
+                  value={formatReportValue(change.previous_value)}
+                />
               )}
               {change.current_value !== null && (
                 <Metric label="현재" value={formatReportValue(change.current_value)} />
@@ -280,6 +287,11 @@ function resolveEvidenceLink(
     return { label: "검사 실행 상태", href: "#run-status-card" };
   }
 
+  if (evidenceId === REGRESSION_JUDGMENT_EVIDENCE_ID) {
+    return { label: "평소 대비 판정", href: "#comparison-card" };
+  }
+
+  // 직전 검사와의 차이(사실)를 근거로 든 항목 — 같은 카드의 "직전 대비" 줄에 그 숫자가 있다.
   if (evidenceId === "run-comparison") {
     return { label: "직전 run 비교", href: "#comparison-card" };
   }

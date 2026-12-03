@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { RegressionJudgmentCategory, ScoreBreakdown, ScoreBreakdownReason } from "./api";
-import { buildFactDeltaText, buildUsualRangeRow } from "./regressionJudgment";
+import {
+  buildFactDeltaText,
+  buildUsualRangeRow,
+  REGRESSION_JUDGMENT_EVIDENCE_ID,
+  reportChangeReferenceLabel
+} from "./regressionJudgment";
 
 const JUDGED_KEYS = [
   "availability",
@@ -261,5 +266,21 @@ describe("buildFactDeltaText", () => {
         response_time_delta_ms: null
       })
     ).toBeNull();
+  });
+});
+
+describe("reportChangeReferenceLabel", () => {
+  it("matches the evidence id the API gives the stored judgment", () => {
+    expect(REGRESSION_JUDGMENT_EVIDENCE_ID).toBe("regression-judgment");
+  });
+
+  it("calls the compared value the usual level for a change that came from the judgment", () => {
+    expect(reportChangeReferenceLabel(["regression-judgment"])).toBe("평소");
+    expect(reportChangeReferenceLabel(["score-result", "regression-judgment"])).toBe("평소");
+  });
+
+  it("keeps calling it the previous value for reports written before the rule", () => {
+    expect(reportChangeReferenceLabel(["run-comparison"])).toBe("이전");
+    expect(reportChangeReferenceLabel([])).toBe("이전");
   });
 });

@@ -11,6 +11,15 @@ const USUAL_RANGE_RULE = "usual-range-v1";
 
 const JUDGMENT_STATUSES = new Set(["regressed", "within_usual_range", "improved"]);
 
+// AI 진단이 이 판정을 근거로 들 때 쓰는 근거 항목 id (API의 REGRESSION_JUDGMENT_EVIDENCE_ID).
+export const REGRESSION_JUDGMENT_EVIDENCE_ID = "regression-judgment";
+
+// AI 리포트의 개선/회귀 영역에서 "현재" 값과 견준 값의 이름. 판정에서 나온 변화는 평소
+// 수준(최근 7회 중앙값)과 견준 것이고, 이 규칙 이전에 쓰인 리포트는 직전 검사와 견줬다.
+export function reportChangeReferenceLabel(evidenceIds: string[]): "평소" | "이전" {
+  return evidenceIds.includes(REGRESSION_JUDGMENT_EVIDENCE_ID) ? "평소" : "이전";
+}
+
 export type UsualRangeChip = {
   key: string;
   tone: "regressed" | "improved";

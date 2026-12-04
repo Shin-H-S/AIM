@@ -23,6 +23,7 @@ on:
       - "apps/worker/src/aim_worker/playwright_runner.py"
       - "scripts/deploy.sh"
       - "scripts/test-deploy-disk-guard.sh"
+      - "scripts/build-image.sh"
       - "scripts/check-image.sh"
       - "scripts/check-image-layers.sh"
       - "scripts/smoke_worker_image.py"
@@ -54,10 +55,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # compose가 운영에서 쓰는 것과 같은 컨텍스트(저장소 루트)와 Dockerfile이다.
+      # build-image.sh는 빌드가 실패하면 출력 끝부분을 주석으로 남긴다.
       - name: Build API image
-        run: docker build --file apps/api/Dockerfile --tag aim-api:ci .
+        run: bash scripts/build-image.sh apps/api/Dockerfile aim-api:ci
       - name: Build worker image
-        run: docker build --file apps/worker/Dockerfile --tag aim-worker:ci .
+        if: ${{ !cancelled() }}
+        run: bash scripts/build-image.sh apps/worker/Dockerfile aim-worker:ci
       # 아래 점검은 서로 독립이다. 하나가 실패해도 나머지 결과를 함께 본다.
       - name: API image runs
         if: ${{ !cancelled() }}

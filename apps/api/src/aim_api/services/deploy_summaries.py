@@ -16,6 +16,11 @@ from aim_api.models.project import Project
 from aim_api.models.scanner_result import RunComparison, ScoreResult
 from aim_api.models.scenario import ScenarioRun, ScenarioRunStatus
 from aim_api.services import run_comparisons as run_comparison_service
+from aim_api.services.regression_judgments import (
+    CATEGORY_LABELS_KO,
+    RegressionStatus,
+    read_regression_judgments,
+)
 
 DEPLOY_TRIGGER_SOURCE = "deploy"
 SUMMARY_SUBJECT_MAX_LENGTH = 255
@@ -165,6 +170,12 @@ def build_deploy_summary_body(
     if comparison_line:
         lines.append(comparison_line)
 
+    # "직전 대비"는 사실이고 이 줄이 판정이다 — 직전보다 몇 점 낮아도 평소 흔들림 안이면
+    # 회귀가 아니다.
+    regression_judgment_line = build_regression_judgment_line(score_result)
+    if regression_judgment_line:
+        lines.append(regression_judgment_line)
+
     if web_base_url:
         base = web_base_url.rstrip("/")
         lines.append(f"결과 페이지: {base}/projects/{project.id}/check-runs/{check_run.id}")
@@ -188,6 +199,38 @@ def build_comparison_line(comparison: RunComparison | None) -> str | None:
         return "직전 대비: 변화 없음"
 
     return "직전 대비: " + " · ".join(parts)
+
+
+def build_regression_judgment_line(score_result: ScoreResult | None) -> str | None:
+    """점수와 함께 저장된 평소 대비 판정을 한 줄로 쓴다. 판정이 없는 검사는 줄을 내지 않는다."""
+    if score_result is None:
+        return None
+
+    judgments = read_regression_judgments(score_result.score_breakdown)
+    if not judgments:
+        return None
+
+    regressed = [
+        judgment for judgment in judgments if judgment.status == RegressionStatus.REGRESSED
+    ]
+    if regressed:
+        return "회귀 판정: " + " · ".join(
+            f"{CATEGORY_LABELS_KO.get(judgment.key, judgment.key)} "
+            f"{format_delta(judgment.delta)} (평소 {judgment.baseline})"
+            for judgment in regressed
+        )
+
+    improved_count = sum(
+        1 for judgment in judgments if judgment.status == RegressionStatus.IMPROVED
+    )
+    within_count = len(judgments) - improved_count
+    parts: list[str] = []
+    if within_count:
+        parts.append(f"{within_count}개 항목 평소 범위")
+    if improved_count:
+        parts.append(f"{improved_count}개 항목 개선")
+
+    return f"회귀 판정: 없음 ({' · '.join(parts)})"
 
 
 def format_delta(value: int) -> str:

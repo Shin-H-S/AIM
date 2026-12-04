@@ -1,3 +1,4 @@
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -19,9 +20,19 @@ from aim_api.models.scenario import (
     StepResult,
     StepResultStatus,
 )
+from aim_api.services.regression_judgments import (
+    JUDGED_CATEGORY_KEYS,
+    LIGHTHOUSE_CATEGORY_KEYS,
+    CategoryJudgment,
+    RegressionStatus,
+    build_regression_breakdown,
+    judge_categories,
+    load_category_history,
+)
 
-SCORING_VERSION = "2026-07-20.console-errors-v1"
-SCORE_BREAKDOWN_VERSION = 1
+SCORING_VERSION = "2026-12-04.usual-range-v1"
+# 2: 평소 대비 회귀 판정(`regression` 블록)이 추가됐다. 1에는 그 블록이 없다.
+SCORE_BREAKDOWN_VERSION = 2
 
 # 서비스 성격별 카테고리 가중치 프리셋 (각 합 100).
 # 가중치 0인 카테고리는 수집돼도 종합 점수에 반영되지 않는다.
@@ -104,11 +115,13 @@ def calculate_score(
     scenario_runs: list[ScenarioRun] | None = None,
     step_results_by_run_id: dict[UUID, list[StepResult]] | None = None,
     console_error_counts_by_run_id: dict[UUID, int] | None = None,
-    previous_score_result: ScoreResult | None = None,
+    category_history: Mapping[str, Sequence[int]] | None = None,
 ) -> CalculatedScore:
+    """`category_history`는 카테고리별 이전 검사 점수(오래된 것 → 최신)다. 없으면 첫 검사로 본다."""
     scenario_runs = scenario_runs or []
     step_results_by_run_id = step_results_by_run_id or {}
     console_error_counts_by_run_id = console_error_counts_by_run_id or {}
+    category_history = category_history or {}
     availability_score, availability_reasons = availability_score_with_reasons(
         availability_result=availability_result,
         response_time_threshold_ms=project.response_time_threshold_ms,
@@ -135,9 +148,25 @@ def calculate_score(
         "accessibility_score": accessibility_score,
         "seo_basic_quality_score": seo_basic_quality_score,
     }
+    judged_scores: dict[str, int | None] = {
+        "availability": availability_score,
+        "functional_stability": functional_stability_score,
+        "web_performance": web_performance_score,
+        "accessibility": accessibility_score,
+        "seo_basic_quality": seo_basic_quality_score,
+    }
+    if lighthouse_result is not None and not lighthouse_result.is_successful:
+        # Lighthouse 실패로 0점 처리된 값은 측정값이 아니라 측정 실패다 — 판정하지 않는다.
+        # (실패 자체는 게이트가 RISK로 잡는다.)
+        for lighthouse_key in LIGHTHOUSE_CATEGORY_KEYS:
+            judged_scores[lighthouse_key] = None
+    regression_judgments = judge_categories(
+        current_scores=judged_scores,
+        history_by_category=category_history,
+    )
     regression_stability_score, regression_reasons = regression_stability_score_with_reasons(
-        current_scores=current_scores,
-        previous_score_result=previous_score_result,
+        judgments=regression_judgments,
+        has_history=any(category_history.get(key) for key in JUDGED_CATEGORY_KEYS),
     )
 
     category_scores = {
@@ -217,6 +246,8 @@ def calculate_score(
             "evaluated_weight": evaluated_weight,
             "grade_before_gate": grade_before_gate,
         },
+        # 회귀 안정성 점수를 만든 판정 그대로 — AI 진단·배포 요약·화면이 이 값만 읽는다.
+        "regression": build_regression_breakdown(regression_judgments),
     }
 
     return CalculatedScore(
@@ -433,67 +464,44 @@ def calculate_functional_stability_score(
     )[0]
 
 
-# 회귀 안정성: 직전 검사의 카테고리 원점수 대비 하락 폭 합계에 배수를 곱해 감점한다.
+# 회귀 안정성: 평소 수준에서 평소 흔들림을 벗어나 떨어진 카테고리(회귀 판정)의 하락 폭
+# 합계에 배수를 곱해 감점한다. 무엇이 회귀인지는 regression_judgments 모듈이 정한다
+# (docs/decisions/0003-noise-aware-regression-judgment.md).
 # 최종 종합 점수가 아니라 카테고리 원점수를 비교하므로 점수 계산에 순환이 생기지 않는다.
 REGRESSION_PENALTY_MULTIPLIER = 2
-
-REGRESSION_COMPARED_CATEGORY_KEYS = (
-    "availability_score",
-    "functional_stability_score",
-    "web_performance_score",
-    "accessibility_score",
-    "seo_basic_quality_score",
-)
 
 
 def regression_stability_score_with_reasons(
     *,
-    current_scores: dict[str, int | None],
-    previous_score_result: ScoreResult | None,
+    judgments: Sequence[CategoryJudgment],
+    has_history: bool,
 ) -> tuple[int | None, ScoreReasons]:
-    if previous_score_result is None:
+    """`has_history`는 어느 카테고리든 이전 검사의 유효한 점수가 하나라도 있는지다."""
+    if not has_history:
         return None, [{"code": "no_previous_run"}]
 
-    compared = 0
-    regressions: list[dict[str, Any]] = []
-    for key in REGRESSION_COMPARED_CATEGORY_KEYS:
-        current = current_scores.get(key)
-        previous = getattr(previous_score_result, key)
-        if current is None or previous is None:
-            continue
-
-        compared += 1
-        drop = previous - current
-        if drop > 0:
-            regressions.append({"category": key.removesuffix("_score"), "drop": drop})
-
-    if compared == 0:
+    if not judgments:
         return None, [{"code": "no_comparable_categories"}]
 
-    if not regressions:
-        return 100, [{"code": "no_regressions", "compared": compared}]
+    regressed = [
+        judgment for judgment in judgments if judgment.status == RegressionStatus.REGRESSED
+    ]
+    if not regressed:
+        return 100, [{"code": "no_usual_range_regressions", "compared": len(judgments)}]
 
-    total_drop = sum(int(regression["drop"]) for regression in regressions)
+    total_drop = sum(judgment.drop for judgment in regressed)
     penalty = min(100, REGRESSION_PENALTY_MULTIPLIER * total_drop)
     return 100 - penalty, [
         {
-            "code": "category_regressions",
-            "points": -penalty,
-            "total_drop": total_drop,
-            "regressed": regressions,
+            "code": "usual_range_regression",
+            "category": judgment.key,
+            "drop": judgment.drop,
+            "baseline": judgment.baseline,
+            "tolerance": judgment.tolerance,
+            "points": -min(100, REGRESSION_PENALTY_MULTIPLIER * judgment.drop),
         }
+        for judgment in regressed
     ]
-
-
-def calculate_regression_stability_score(
-    *,
-    current_scores: dict[str, int | None],
-    previous_score_result: ScoreResult | None,
-) -> int | None:
-    return regression_stability_score_with_reasons(
-        current_scores=current_scores,
-        previous_score_result=previous_score_result,
-    )[0]
 
 
 def calculate_weighted_score(
@@ -644,7 +652,7 @@ def record_score_result(
         scenario_runs=scenario_runs,
         step_results_by_run_id=step_results_by_run_id,
         console_error_counts_by_run_id=console_error_counts_by_run_id,
-        previous_score_result=get_previous_score_result(
+        category_history=load_category_history(
             session,
             project_id=project.id,
             check_run_id=check_run_id,
@@ -679,26 +687,6 @@ def get_score_result(
     check_run_id: UUID,
 ) -> ScoreResult | None:
     return session.scalar(select(ScoreResult).where(ScoreResult.check_run_id == check_run_id))
-
-
-def get_previous_score_result(
-    session: Session,
-    *,
-    project_id: UUID,
-    check_run_id: UUID,
-) -> ScoreResult | None:
-    """직전 검사의 점수 — '직전'의 정의는 직전 비교 기능과 동일한 조회를 재사용한다."""
-    from aim_api.services.run_comparisons import get_previous_comparable_check_run
-
-    previous_check_run = get_previous_comparable_check_run(
-        session,
-        project_id=project_id,
-        check_run_id=check_run_id,
-    )
-    if previous_check_run is None:
-        return None
-
-    return get_score_result(session, check_run_id=previous_check_run.id)
 
 
 def list_score_results_for_check_runs(

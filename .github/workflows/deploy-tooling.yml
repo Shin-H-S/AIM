@@ -1,0 +1,73 @@
+name: Deploy tooling
+
+# 배포할 때에야 드러나는 것들을 미리 검증한다 — 이미지가 실제로 빌드되고 뜨는지,
+# 배포 스크립트의 디스크 점검이 맞게 동작하는지. ci.yml은 소스를 직접 실행할 뿐
+# 이미지를 만들지 않으므로, Dockerfile·베이스 이미지·의존성 변경이 이미지를 깨뜨려도
+# 거기서는 전부 통과한다.
+#
+# pull_request가 아니라 push에 건 이유: PR을 열기 전에도 브랜치에 올리는 즉시 결과를
+# 보기 위해서다. 둘 다 걸면 PR 브랜치에서 같은 커밋이 두 번 돈다. Dependabot 브랜치도
+# push로 걸린다.
+#
+# 이미지 빌드는 몇 분이 걸리므로, 이미지에 들어가는 것이 바뀔 때만 돈다.
+on:
+  push:
+    paths:
+      - "apps/api/Dockerfile"
+      - "apps/worker/Dockerfile"
+      - ".dockerignore"
+      - "pyproject.toml"
+      - "uv.lock"
+      # 브라우저를 띄우는 코드가 바뀌면 실제 이미지에서 다시 확인한다.
+      - "apps/worker/src/aim_worker/lighthouse.py"
+      - "apps/worker/src/aim_worker/playwright_runner.py"
+      - "scripts/deploy.sh"
+      - "scripts/test-deploy-disk-guard.sh"
+      - "scripts/check-image.sh"
+      - "scripts/check-image-layers.sh"
+      - "scripts/smoke_worker_image.py"
+      - ".github/workflows/deploy-tooling.yml"
+
+concurrency:
+  group: deploy-tooling-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-script:
+    name: Deploy script
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Disk guard
+        run: bash scripts/test-deploy-disk-guard.sh
+
+  images:
+    name: Docker images
+    # 운영 VM과 같은 arm64에서 빌드한다. Chromium과 그 시스템 라이브러리는 아키텍처마다
+    # 다른 바이너리라, x86에서 통과해도 운영에서 뜬다는 보장이 없다.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      # compose가 운영에서 쓰는 것과 같은 컨텍스트(저장소 루트)와 Dockerfile이다.
+      - name: Build API image
+        run: docker build --file apps/api/Dockerfile --tag aim-api:ci .
+      - name: Build worker image
+        run: docker build --file apps/worker/Dockerfile --tag aim-worker:ci .
+      # 아래 점검은 서로 독립이다. 하나가 실패해도 나머지 결과를 함께 본다.
+      - name: API image runs
+        if: ${{ !cancelled() }}
+        run: bash scripts/check-image.sh api aim-api:ci
+      - name: Worker image runs
+        if: ${{ !cancelled() }}
+        run: bash scripts/check-image.sh worker aim-worker:ci
+      - name: API image layer budget
+        if: ${{ !cancelled() }}
+        run: bash scripts/check-image-layers.sh aim-api:ci
+      - name: Worker image layer budget
+        if: ${{ !cancelled() }}
+        run: bash scripts/check-image-layers.sh aim-worker:ci

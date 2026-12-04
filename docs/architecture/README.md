@@ -8,3 +8,4 @@ AIM의 시스템 구조, 주요 데이터 흐름, 보안 경계와 운영 방식
 
 - [AI diagnosis input](ai-diagnosis-input.md)
 - [AI diagnosis report](ai-diagnosis-report.md)
+- [회귀 판정 (평소 대비)](regression-judgment.md)

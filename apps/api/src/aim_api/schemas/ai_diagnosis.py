@@ -45,6 +45,7 @@ class AIDiagnosisEvidenceKind(StrEnum):
     LIGHTHOUSE_RESULT = "lighthouse_result"
     SCORE_RESULT = "score_result"
     RUN_COMPARISON = "run_comparison"
+    REGRESSION_JUDGMENT = "regression_judgment"
     SCENARIO_RUN = "scenario_run"
     STEP_RESULT = "step_result"
     CONSOLE_ERROR = "console_error"

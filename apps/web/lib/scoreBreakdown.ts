@@ -4,7 +4,7 @@ import type {
   ScoreBreakdownGate,
   ScoreBreakdownReason
 } from "./api";
-import { formatMilliseconds } from "./format";
+import { formatMilliseconds, formatTolerance } from "./format";
 
 const categoryLabels: Record<string, string> = {
   availability: "가용성",
@@ -82,7 +82,14 @@ export function scoreReasonText(reason: ScoreBreakdownReason): string {
     case "no_previous_run":
       return "비교할 이전 검사가 없어 평가 제외 — 두 번째 검사부터 반영됩니다";
     case "no_comparable_categories":
-      return "직전 검사와 비교 가능한 카테고리가 없어 평가 제외";
+      return "이전 검사와 비교 가능한 카테고리가 없어 평가 제외";
+    case "no_usual_range_regressions":
+      return `평소 수준(최근 7회 중앙값)에서 평소 흔들림을 벗어난 하락 없음 (${
+        reason.compared ?? "-"
+      }개 비교)`;
+    case "usual_range_regression":
+      return usualRangeRegressionText(reason);
+    // 아래 두 코드는 평소 대비 판정(breakdown version 2) 이전에 채점된 검사에만 남아 있다.
     case "no_regressions":
       return `직전 검사 대비 하락한 카테고리 없음 (${reason.compared ?? "-"}개 비교)`;
     case "category_regressions":
@@ -94,6 +101,39 @@ export function scoreReasonText(reason: ScoreBreakdownReason): string {
     default:
       return reason.code;
   }
+}
+
+function usualRangeRegressionText(reason: ScoreBreakdownReason): string {
+  const label = scoreCategoryLabel(reason.category ?? "-");
+  const tolerance = reason.tolerance === undefined ? "-" : formatTolerance(reason.tolerance);
+  const penalty = reason.points === undefined ? "감점" : `−${Math.abs(reason.points)}점`;
+
+  return `${label}${subjectParticle(label)} 평소 ${reason.baseline ?? "-"}점보다 ${
+    reason.drop ?? "-"
+  }점 낮아(허용 ±${tolerance}점) ${penalty}`;
+}
+
+// 마지막 글자의 받침 유무로 주격 조사(이/가)를 고른다. 한글이 아니면 둘 다 적는다.
+function subjectParticle(word: string): string {
+  const code = word.charCodeAt(word.length - 1);
+  if (Number.isNaN(code) || code < 0xac00 || code > 0xd7a3) {
+    return "이(가)";
+  }
+
+  return (code - 0xac00) % 28 > 0 ? "이" : "가";
+}
+
+const LEGACY_REGRESSION_STABILITY_HINT =
+  "직전 검사 대비 카테고리 점수 하락 폭으로 계산한 회귀 안정성입니다. 첫 검사는 평가 제외.";
+
+const USUAL_RANGE_REGRESSION_STABILITY_HINT =
+  "평소 수준(최근 7회 중앙값)에서 평소 흔들림을 벗어난 하락 폭으로 계산한 회귀 안정성입니다. 첫 검사는 평가 제외.";
+
+// 회귀 안정성 점수의 설명. 평소 대비 판정이 없는 과거 검사는 직전 대비 규칙으로 채점됐다.
+export function regressionStabilityHint(breakdown: ScoreBreakdown | null | undefined): string {
+  return breakdown?.regression
+    ? USUAL_RANGE_REGRESSION_STABILITY_HINT
+    : LEGACY_REGRESSION_STABILITY_HINT;
 }
 
 function evaluatedCategories(breakdown: ScoreBreakdown): ScoreBreakdownCategory[] {

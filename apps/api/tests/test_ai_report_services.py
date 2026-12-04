@@ -1,12 +1,12 @@
 from datetime import UTC, datetime
-from typing import Literal, cast
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 import pytest
 from aim_api.models.ai_report import AIReport
 from aim_api.models.check_run import CheckRun, CheckRunStatus
 from aim_api.models.project import Project
-from aim_api.models.scanner_result import ScoreResult
+from aim_api.models.scanner_result import RunComparison, ScoreResult
 from aim_api.models.user import User
 from aim_api.schemas.ai_diagnosis import (
     AIDiagnosisDeploymentRisk,
@@ -115,6 +115,7 @@ def record_score_result(
     deployment_risk: str = "RISK",
     grade: str = "D",
     overall_score: int = 55,
+    score_breakdown: dict[str, Any] | None = None,
 ) -> ScoreResult:
     score_result = ScoreResult(
         check_run_id=check_run.id,
@@ -130,6 +131,7 @@ def record_score_result(
         deployment_risk=deployment_risk,
         gate_reason="Critical scenario run failed." if deployment_risk == "RISK" else None,
         scoring_version="2026-06-28.scenario-v1",
+        score_breakdown=score_breakdown,
     )
     session.add(score_result)
     session.commit()
@@ -205,7 +207,7 @@ def test_generate_and_record_ai_report_uses_stored_check_run_results(session: Se
     assert report_score["deployment_risk"] == "RISK"
     assert ai_report.report_json["top_issues"]
     assert ai_report.report_json["generation_warnings"] == [
-        "실행 비교가 없어 개선/회귀 영역이 비어 있습니다."
+        "평소 대비 판정이 없어 개선/회귀 영역이 비어 있습니다."
     ]
 
 
@@ -311,6 +313,133 @@ def test_generate_and_record_keeps_llm_for_scheduled_run_with_issues(session: Se
     assert narrative_generator.calls == 1
     assert ai_report.generator == "claude-test-model"
     assert ai_report.deployment_risk == "RISK"
+
+
+def usual_range_breakdown(*, web_performance_status: str, current: int) -> dict[str, Any]:
+    return {
+        "version": 2,
+        "regression": {
+            "rule": "usual-range-v1",
+            "categories": [
+                {
+                    "key": "availability",
+                    "status": "within_usual_range",
+                    "current": 100,
+                    "baseline": 100,
+                    "delta": 0,
+                    "tolerance": 0.0,
+                    "history_count": 28,
+                },
+                {
+                    "key": "web_performance",
+                    "status": web_performance_status,
+                    "current": current,
+                    "baseline": 93,
+                    "delta": current - 93,
+                    "tolerance": 6.0,
+                    "history_count": 28,
+                },
+            ],
+        },
+    }
+
+
+def record_previous_run_comparison(
+    session: Session,
+    *,
+    check_run: CheckRun,
+    overall_score_delta: int,
+) -> None:
+    previous_check_run = CheckRun(
+        project_id=check_run.project_id,
+        requested_by_id=check_run.requested_by_id,
+        status=CheckRunStatus.COMPLETED.value,
+        trigger_source="manual",
+    )
+    session.add(previous_check_run)
+    session.flush()
+    session.add(
+        RunComparison(
+            check_run_id=check_run.id,
+            baseline_check_run_id=previous_check_run.id,
+            comparison_type="previous_run",
+            overall_score_delta=overall_score_delta,
+            availability_score_delta=0,
+            web_performance_score_delta=overall_score_delta,
+            accessibility_score_delta=0,
+            seo_basic_quality_score_delta=0,
+            response_time_delta_ms=0,
+            performance_score_delta=overall_score_delta,
+            deployment_risk_changed=False,
+            summary="직전 검사와 비교했습니다.",
+        )
+    )
+    session.commit()
+
+
+def test_generate_and_record_skips_llm_for_scheduled_drop_within_usual_range(
+    session: Session,
+) -> None:
+    _, check_run = create_project_and_check_run(session)
+    check_run.trigger_source = "scheduled"
+    session.commit()
+    record_score_result(
+        session,
+        check_run=check_run,
+        deployment_risk="STABLE",
+        grade="A",
+        overall_score=96,
+        score_breakdown=usual_range_breakdown(
+            web_performance_status="within_usual_range",
+            current=90,
+        ),
+    )
+    # 직전 검사보다 3점 낮다 — 측정 노이즈 범위다.
+    record_previous_run_comparison(session, check_run=check_run, overall_score_delta=-3)
+    narrative_generator = FakeNarrativeGenerator()
+
+    ai_report = ai_reports.generate_and_record_ai_report(
+        session,
+        check_run_id=check_run.id,
+        narrative_generator=narrative_generator,
+    )
+
+    assert narrative_generator.calls == 0
+    assert ai_report.generator == "deterministic"
+    assert ai_report.report_json["top_issues"] == []
+    assert ai_report.report_json["regressed_areas"] == []
+    assert ai_report.report_json["generation_warnings"] == []
+
+
+def test_generate_and_record_keeps_llm_for_scheduled_usual_range_regression(
+    session: Session,
+) -> None:
+    _, check_run = create_project_and_check_run(session)
+    check_run.trigger_source = "scheduled"
+    session.commit()
+    record_score_result(
+        session,
+        check_run=check_run,
+        deployment_risk="STABLE",
+        grade="A",
+        overall_score=92,
+        score_breakdown=usual_range_breakdown(web_performance_status="regressed", current=84),
+    )
+    # 직전 검사와는 같다 — 떨어진 상태가 이어지는 중이다. 평소 수준보다는 여전히 낮다.
+    record_previous_run_comparison(session, check_run=check_run, overall_score_delta=0)
+    narrative_generator = FakeNarrativeGenerator()
+
+    ai_report = ai_reports.generate_and_record_ai_report(
+        session,
+        check_run_id=check_run.id,
+        narrative_generator=narrative_generator,
+    )
+
+    assert narrative_generator.calls == 1
+    top_issues = cast(list[dict[str, object]], ai_report.report_json["top_issues"])
+    assert [issue["id"] for issue in top_issues] == ["usual-range-regression"]
+    regressed_areas = cast(list[dict[str, object]], ai_report.report_json["regressed_areas"])
+    assert [area["metric_name"] for area in regressed_areas] == ["web_performance_score"]
 
 
 def test_get_ai_report_raises_when_report_is_missing(session: Session) -> None:

@@ -230,6 +230,30 @@ def collect_network_failure(
     )
 
 
+# 단언을 다시 확인하는 간격. load 이벤트 뒤 클라이언트에서 그려지는 화면은 대개
+# 수십~수백 ms 안에 나타난다(운영 실측: 대시보드 안내 문구가 load 뒤 0.1초 안팎에 렌더).
+ASSERTION_POLL_INTERVAL_MS = 100
+
+
+def wait_until(page: PageProtocol, condition: Callable[[], bool], *, timeout_ms: int) -> bool:
+    """condition이 참이 될 때까지 timeout_ms 동안 다시 확인한다. 끝내 거짓이면 False.
+
+    한 번만 확인하면 load 이벤트 뒤에 그려지는 화면(하이드레이션 뒤 렌더)을 놓쳐,
+    정상인 페이지에서 단언이 실패한다. 대기는 반드시 page.wait_for_timeout으로 한다 —
+    time.sleep은 Playwright의 이벤트 처리(요청 가로채기 포함)를 멈춰 페이지 로딩을 막는다.
+    남은 시간은 요청한 대기 시간으로만 센다. 확인 자체에 걸린 시간은 빼지 않으므로
+    끝내 실패하는 단언은 timeout보다 조금 더 걸릴 수 있다.
+    """
+    remaining_ms = timeout_ms
+    while not condition():
+        if remaining_ms <= 0:
+            return False
+        interval_ms = min(ASSERTION_POLL_INTERVAL_MS, remaining_ms)
+        page.wait_for_timeout(interval_ms)
+        remaining_ms -= interval_ms
+    return True
+
+
 def execute_step(page: PageProtocol, step: TestStep) -> None:
     timeout_ms = step_timeout_ms(step)
 
@@ -258,12 +282,19 @@ def execute_step(page: PageProtocol, step: TestStep) -> None:
         case "assert_element_exists":
             if step.target is None:
                 raise RuntimeError("assert_element_exists step requires target.")
-            if page.locator(step.target).count() <= 0:
+            element = page.locator(step.target)
+            if not wait_until(page, lambda: element.count() > 0, timeout_ms=timeout_ms):
                 raise RuntimeError("Expected element was not found.")
         case "assert_text_exists":
             if step.value is None:
                 raise RuntimeError("assert_text_exists step requires value.")
-            if step.value not in page.locator(BODY_SELECTOR).inner_text(timeout=timeout_ms):
+            expected_text = step.value
+            body = page.locator(BODY_SELECTOR)
+            if not wait_until(
+                page,
+                lambda: expected_text in body.inner_text(timeout=timeout_ms),
+                timeout_ms=timeout_ms,
+            ):
                 raise RuntimeError("Expected text was not found.")
         case "assert_url":
             if step.value is None:

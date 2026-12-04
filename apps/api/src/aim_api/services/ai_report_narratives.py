@@ -45,6 +45,15 @@ NARRATIVE_SYSTEM_PROMPT = (
     "- Respect each issue's statement_type: describe confirmed_observation as fact, "
     'evidence_based_inference as likely ("likely", "appears"), and unknown_cause as '
     "unknown while noting what evidence is missing.\n"
+    "- Whether something regressed or improved is decided only by the application's "
+    'usual-range judgment: the evidence item "regression-judgment" together with '
+    "regressed_areas and improved_areas in the deterministic report; when that evidence "
+    "item is absent, no such verdict exists for the run. The "
+    '"run-comparison" evidence and diagnosis_input.comparison_result are plain '
+    "differences from the previous run, and scores move a few points from run to run on "
+    "their own. You may quote such a difference as a number, but never describe it as a "
+    "regression or an improvement, never present it as the cause, and never recommend an "
+    "action because of it alone.\n"
     "- Use the issue ids exactly as given. Do not add or remove issues.\n"
     "- Keep every text field under 1500 characters.\n"
     "- Write in clear, natural Korean (한국어) — the reports are read by Korean-speaking "

@@ -106,8 +106,9 @@ read_free_kb_or_abort() {
 # 큰 덩어리다(이미지는 지금 돌고 있는 컨테이너가 쓰고 있다). 그래도 모자라면 빌드를
 # 시작하지 않는다 — 여기서 멈추면 실행 중인 서비스는 그대로다.
 #
-# 기준 18GB는 위 실측 증가분보다 조금 크게 잡은 값이다. 아래에서 남기는
-# "빌드 전 → 빌드 후" 기록이 실제로 쓴 양이므로, 그것을 보고 조정한다. 0이면 생략.
+# 기준 18GB는 위 실측 증가분보다 조금 크게 잡은 값이다. 이 스크립트는 빌드 전,
+# 빌드 후, 정리 후의 여유를 남기므로(빌드 전후의 차이가 실제로 쓴 양), 그 기록을 보고
+# 조정한다. 0이면 점검을 건너뛴다.
 MIN_FREE_GB="${AIM_DEPLOY_MIN_FREE_GB:-18}"
 case "$MIN_FREE_GB" in
   *[!0-9]*)
@@ -131,15 +132,17 @@ if [ "$MIN_FREE_KB" -gt 0 ]; then
     fi
   fi
   FREE_KB_BEFORE_BUILD="$FREE_KB"
+  # 빌드가 도중에 실패해도 출발점은 남도록, 빌드 전에 적는다.
+  echo "디스크 여유: 빌드 전 $(format_gb "$FREE_KB")GB (기준 ${MIN_FREE_GB}GB)."
 fi
 
 compose build "${SERVICES[@]}"
 
 # 빌드 직후가 디스크를 가장 많이 쓰는 순간이다 — 새 이미지와 옛 이미지, 캐시가 함께
-# 있다. 두 값의 차이가 이번 빌드가 실제로 쓴 양이고, 위 기준을 조정할 근거다.
+# 있다. 빌드 전과의 차이가 이번 빌드가 실제로 쓴 양이고, 위 기준을 조정할 근거다.
 if [ "$MIN_FREE_KB" -gt 0 ]; then
   if FREE_KB="$(docker_free_kb)"; then
-    echo "디스크 여유: 빌드 전 $(format_gb "$FREE_KB_BEFORE_BUILD")GB → 빌드 후 $(format_gb "$FREE_KB")GB."
+    echo "디스크 여유: 빌드 후 $(format_gb "$FREE_KB")GB (빌드 전 $(format_gb "$FREE_KB_BEFORE_BUILD")GB)."
   else
     echo "디스크 여유: 빌드 후 값을 읽지 못했습니다." >&2
   fi
@@ -192,6 +195,18 @@ if [ "$CLEANUP_OK" -eq 1 ]; then
   echo "docker 정리: 빌드 캐시 상한 ${BUILD_CACHE_KEEP} 유지, dangling 이미지 제거 완료."
 else
   echo "docker 정리 실패 — 빌드 캐시나 옛 이미지가 남았을 수 있습니다. 위 오류와 docker system df를 확인하세요." >&2
+fi
+
+# 정리까지 끝난 지금의 여유가 다음 배포의 출발점이다. 이것이 기준 아래면 다음 배포는
+# 빌드 캐시를 전부 비우고 시작한다 — 안전하지만 느리고, 그 상태가 이어지면 모든 배포가
+# 캐시 없는 빌드가 된다. 다음 배포 때가 아니라 지금 알린다.
+if [ "$MIN_FREE_KB" -gt 0 ] && FREE_KB="$(docker_free_kb)"; then
+  if [ "$FREE_KB" -lt "$MIN_FREE_KB" ]; then
+    echo "디스크 여유: 정리 후 $(format_gb "$FREE_KB")GB — 기준 ${MIN_FREE_GB}GB보다 적습니다. 다음 배포는 빌드 캐시를 전부 비우고 시작합니다." >&2
+    echo "디스크를 정리하거나 AIM_DEPLOY_MIN_FREE_GB, AIM_DEPLOY_BUILD_CACHE_KEEP를 조정하세요." >&2
+  else
+    echo "디스크 여유: 정리 후 $(format_gb "$FREE_KB")GB (기준 ${MIN_FREE_GB}GB)."
+  fi
 fi
 
 TOKEN_FILE="${AIM_DEPLOY_TOKEN_FILE:-$HOME/.config/aim/deploy-token}"

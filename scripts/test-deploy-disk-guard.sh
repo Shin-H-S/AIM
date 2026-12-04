@@ -35,15 +35,19 @@ case "$*" in
       echo "simulated prune failure" >&2
       exit 1
     fi
+    touch "$AIM_TEST_STATE_DIR/build-cache-trimmed"
     ;;
 esac
 STUB
 
 # 가짜 df: 빌드 캐시를 비우기 전과 후에 서로 다른 여유 공간(KB)을 돌려준다. 값에 줄이
-# 여럿이면 파일시스템이 여럿인 것처럼 한 줄씩 출력된다.
+# 여럿이면 파일시스템이 여럿인 것처럼 한 줄씩 출력된다. AIM_TEST_FREE_KB_AFTER_TRIM을
+# 주면 배포 끝의 정리가 지난 뒤에는 그 값을 돌려준다.
 cat > "$STUB_DIR/df" <<'STUB'
 #!/usr/bin/env bash
-if [ -e "$AIM_TEST_STATE_DIR/build-cache-pruned" ]; then
+if [ -n "${AIM_TEST_FREE_KB_AFTER_TRIM:-}" ] && [ -e "$AIM_TEST_STATE_DIR/build-cache-trimmed" ]; then
+  free_kb="$AIM_TEST_FREE_KB_AFTER_TRIM"
+elif [ -e "$AIM_TEST_STATE_DIR/build-cache-pruned" ]; then
   free_kb="$AIM_TEST_FREE_KB_AFTER_PRUNE"
 else
   free_kb="$AIM_TEST_FREE_KB"
@@ -150,11 +154,18 @@ result=1
 [ "$STATUS" -eq 0 ] && called "$PRUNE_ALL" && called "$BUILD" && result=0
 report "Docker가 쓰는 파일시스템이 여럿이면 가장 적은 여유를 기준으로 삼는다" "$result"
 
-run_deploy $((40 * GB_KB + GB_KB / 2)) $((40 * GB_KB))
+run_deploy $((40 * GB_KB + GB_KB / 2)) $((40 * GB_KB)) AIM_TEST_FREE_KB_AFTER_TRIM=$((38 * GB_KB))
 result=1
 [ "$STATUS" -eq 0 ] && grep -q '빌드 전 40.5GB' <<< "$OUTPUT" &&
-  grep -q '빌드 후 40.5GB' <<< "$OUTPUT" && result=0
-report "기준을 조정할 근거로 빌드 전후의 여유 공간을 남긴다" "$result"
+  grep -q '빌드 후 40.5GB' <<< "$OUTPUT" && grep -q '정리 후 38.0GB' <<< "$OUTPUT" &&
+  ! grep -q '다음 배포' <<< "$OUTPUT" && result=0
+report "기준을 조정할 근거로 빌드 전, 빌드 후, 정리 후의 여유 공간을 남긴다" "$result"
+
+run_deploy $((40 * GB_KB)) $((40 * GB_KB)) AIM_TEST_FREE_KB_AFTER_TRIM=$((17 * GB_KB))
+result=1
+[ "$STATUS" -eq 0 ] && called "$UP" && grep -q '정리 후 17.0GB' <<< "$OUTPUT" &&
+  grep -q '다음 배포' <<< "$OUTPUT" && result=0
+report "정리 후에도 여유가 기준 아래면, 다음 배포가 캐시 없이 돈다는 것을 미리 알린다" "$result"
 
 run_deploy $((40 * GB_KB)) $((40 * GB_KB)) AIM_DEPLOY_MIN_FREE_GB=50
 result=1

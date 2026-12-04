@@ -34,10 +34,13 @@ REBUILT_BYTES="$(
   exit 1
 }
 
-REBUILT_MB=$((REBUILT_BYTES / 1024 / 1024))
+# 소스는 1MB가 안 되므로 정수 MB로 적으면 0MB가 되어 측정이 헛돈 것처럼 보인다.
+# 소수 한 자리까지 적는다(내림).
+REBUILT_KB=$((REBUILT_BYTES / 1024))
+REBUILT_MB="$((REBUILT_KB / 1024)).$(((REBUILT_KB % 1024) * 10 / 1024))"
 MESSAGE="${IMAGE}: 소스만 바뀌어도 다시 만들어지는 레이어 ${REBUILT_MB}MB (한도 ${BUDGET_MB}MB)"
 
-if [ "$REBUILT_MB" -gt "$BUDGET_MB" ]; then
+if [ "$REBUILT_KB" -gt "$((BUDGET_MB * 1024))" ]; then
   echo "FAIL - ${MESSAGE}"
   echo "       소스 COPY 아래(빌드 순서)의 레이어:"
   awk -F'\t' '

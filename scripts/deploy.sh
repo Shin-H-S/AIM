@@ -9,6 +9,10 @@
 #
 # 배포 훅 토큰은 ~/.config/aim/deploy-token 에서 읽는다.
 # 토큰 파일이 없으면 훅 호출만 건너뛰고 배포는 정상 진행된다.
+#
+# 빌드 전에 디스크 여유를 확인하고, 모자라면 빌드 캐시를 비운 뒤에도 모자랄 때
+# 빌드하지 않고 멈춘다. 기준은 AIM_DEPLOY_MIN_FREE_GB(기본 18, 0이면 생략).
+# 검증: bash scripts/test-deploy-disk-guard.sh
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -58,7 +62,89 @@ if [ -n "$UNKNOWN_SERVICES" ]; then
   exit 1
 fi
 
+# Docker가 이미지와 빌드 캐시를 두는 파일시스템의 여유 공간(KB). 둘이 서로 다른
+# 파일시스템이면 더 적은 쪽을 돌려준다 — 어느 쪽이 차도 빌드는 실패한다.
+docker_free_kb() {
+  local dir free_kb
+  local dirs=()
+  for dir in /var/lib/docker /var/lib/containerd; do
+    if [ -d "$dir" ]; then
+      dirs+=("$dir")
+    fi
+  done
+  if [ "${#dirs[@]}" -eq 0 ]; then
+    dirs=(/)
+  fi
+  free_kb="$(df -k --output=avail "${dirs[@]}" | tail -n +2 | tr -dc '0-9\n' | sort -n | head -n 1)" || true
+  if [ -z "$free_kb" ]; then
+    return 1
+  fi
+  echo "$free_kb"
+}
+
+# KB를 소수 한 자리 GB로 적는다(내림).
+format_gb() {
+  echo "$(($1 / 1048576)).$((($1 % 1048576) * 10 / 1048576))"
+}
+
+# 여유 공간을 FREE_KB에 읽어 온다. 읽지 못하면 빌드 전에 멈춘다 — 모르는 채로
+# 빌드하면 이 점검이 막으려던 일을 그대로 겪는다.
+read_free_kb_or_abort() {
+  FREE_KB="$(docker_free_kb)" || {
+    echo "디스크 여유 공간을 읽지 못해 빌드하지 않고 중단합니다." >&2
+    echo "원인을 바로 고칠 수 없다면 AIM_DEPLOY_MIN_FREE_GB=0으로 점검을 건너뛸 수 있습니다." >&2
+    exit 1
+  }
+}
+
+# 빌드 전에 디스크 여유를 확인한다. 빌드는 새 레이어를 옛 이미지와 빌드 캐시 옆에
+# 쌓고, 옛것은 교체가 끝난 뒤에야 지워진다. 그 사이에 디스크가 차면 빌드만 실패하는
+# 것이 아니다 — 같은 디스크를 쓰는 PostgreSQL이 쓰지 못해 서비스가 멈춘다.
+# 2026-12-04 전체 배포에서 디스크가 60%에서 96%까지 찼다(약 17GB 증가).
+#
+# 모자라면 빌드 캐시를 전부 비우고 다시 잰다. 캐시는 지워도 다시 만들 수 있는 유일한
+# 큰 덩어리다(이미지는 지금 돌고 있는 컨테이너가 쓰고 있다). 그래도 모자라면 빌드를
+# 시작하지 않는다 — 여기서 멈추면 실행 중인 서비스는 그대로다.
+#
+# 기준 18GB는 위 실측 증가분보다 조금 크게 잡은 값이다. 아래에서 남기는
+# "빌드 전 → 빌드 후" 기록이 실제로 쓴 양이므로, 그것을 보고 조정한다. 0이면 생략.
+MIN_FREE_GB="${AIM_DEPLOY_MIN_FREE_GB:-18}"
+case "$MIN_FREE_GB" in
+  *[!0-9]*)
+    echo "AIM_DEPLOY_MIN_FREE_GB는 GB 단위의 0 이상 정수여야 합니다(단위를 붙이지 않습니다): ${MIN_FREE_GB}" >&2
+    exit 1
+    ;;
+esac
+MIN_FREE_KB=$((10#$MIN_FREE_GB * 1024 * 1024))
+
+if [ "$MIN_FREE_KB" -gt 0 ]; then
+  read_free_kb_or_abort
+  if [ "$FREE_KB" -lt "$MIN_FREE_KB" ]; then
+    echo "디스크 여유 $(format_gb "$FREE_KB")GB — 기준 ${MIN_FREE_GB}GB에 못 미쳐 빌드 캐시를 전부 비웁니다. 이번 빌드는 캐시 없이 처음부터 돕니다."
+    docker builder prune --all --force >/dev/null
+    read_free_kb_or_abort
+    if [ "$FREE_KB" -lt "$MIN_FREE_KB" ]; then
+      echo "빌드 캐시를 비워도 디스크 여유가 $(format_gb "$FREE_KB")GB입니다(기준 ${MIN_FREE_GB}GB). 빌드하지 않고 중단합니다 — 실행 중인 서비스는 그대로입니다." >&2
+      echo "무엇이 디스크를 쓰는지 확인하세요: df -h / 와 docker system df" >&2
+      echo "기준은 AIM_DEPLOY_MIN_FREE_GB로 바꿀 수 있습니다(GB 단위 정수, 0이면 점검 생략)." >&2
+      exit 1
+    fi
+  fi
+  FREE_KB_BEFORE_BUILD="$FREE_KB"
+fi
+
 compose build "${SERVICES[@]}"
+
+# 빌드 직후가 디스크를 가장 많이 쓰는 순간이다 — 새 이미지와 옛 이미지, 캐시가 함께
+# 있다. 두 값의 차이가 이번 빌드가 실제로 쓴 양이고, 위 기준을 조정할 근거다.
+if [ "$MIN_FREE_KB" -gt 0 ]; then
+  if FREE_KB="$(docker_free_kb)"; then
+    echo "디스크 여유: 빌드 전 $(format_gb "$FREE_KB_BEFORE_BUILD")GB → 빌드 후 $(format_gb "$FREE_KB")GB."
+  else
+    echo "디스크 여유: 빌드 후 값을 읽지 못했습니다." >&2
+  fi
+fi
+
 compose run --rm migrate
 
 # 전체 배포에서는 인프라 서비스까지 compose 정의에 수렴시킨다. 빌드는 하지 않지만
@@ -92,10 +178,21 @@ compose ps
 
 # 매 배포마다 buildkit 캐시가 쌓여 디스크를 채우지 않도록 상한을 두고 정리하고,
 # 재빌드로 dangling이 된 옛 이미지도 제거한다. 정리 실패가 배포를 실패시키지는 않는다.
+#
+# 다만 실패를 숨기지도 않는다. 조용히 실패하면 캐시가 상한 없이 쌓이고, 그 사실은
+# 디스크가 찬 뒤에야 드러난다. 전에는 출력과 종료 코드를 모두 버렸는데, 그래서 운영
+# VM의 Docker(29.10.1)가 --keep-storage를 deprecated로 경고하는 것도 보이지 않았다
+# (같은 뜻의 새 이름이 --reserved-space다). 그 옵션이 제거되면 정리는 아무 흔적 없이
+# 멈췄을 것이다.
 BUILD_CACHE_KEEP="${AIM_DEPLOY_BUILD_CACHE_KEEP:-8GB}"
-docker builder prune --keep-storage "$BUILD_CACHE_KEEP" --force >/dev/null 2>&1 || true
-docker image prune --force >/dev/null 2>&1 || true
-echo "docker 정리: 빌드 캐시 상한 ${BUILD_CACHE_KEEP} 유지, dangling 이미지 제거 완료."
+CLEANUP_OK=1
+docker builder prune --reserved-space "$BUILD_CACHE_KEEP" --force >/dev/null || CLEANUP_OK=0
+docker image prune --force >/dev/null || CLEANUP_OK=0
+if [ "$CLEANUP_OK" -eq 1 ]; then
+  echo "docker 정리: 빌드 캐시 상한 ${BUILD_CACHE_KEEP} 유지, dangling 이미지 제거 완료."
+else
+  echo "docker 정리 실패 — 빌드 캐시나 옛 이미지가 남았을 수 있습니다. 위 오류와 docker system df를 확인하세요." >&2
+fi
 
 TOKEN_FILE="${AIM_DEPLOY_TOKEN_FILE:-$HOME/.config/aim/deploy-token}"
 AIM_PROJECT_ID="${AIM_DEPLOY_PROJECT_ID:-51de8dd3-0b84-4cda-8b71-3795e7e92a53}"

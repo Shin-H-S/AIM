@@ -29,10 +29,18 @@ case "$*" in
   "builder prune --all"*)
     touch "$AIM_TEST_STATE_DIR/build-cache-pruned"
     ;;
+  "builder prune "*)
+    # 배포 끝의 캐시 상한 정리. 실패하는 상황을 흉내 낼 수 있다.
+    if [ -n "${AIM_TEST_FAIL_CACHE_TRIM:-}" ]; then
+      echo "simulated prune failure" >&2
+      exit 1
+    fi
+    ;;
 esac
 STUB
 
-# 가짜 df: 빌드 캐시를 비우기 전과 후에 서로 다른 여유 공간(KB)을 돌려준다.
+# 가짜 df: 빌드 캐시를 비우기 전과 후에 서로 다른 여유 공간(KB)을 돌려준다. 값에 줄이
+# 여럿이면 파일시스템이 여럿인 것처럼 한 줄씩 출력된다.
 cat > "$STUB_DIR/df" <<'STUB'
 #!/usr/bin/env bash
 if [ -e "$AIM_TEST_STATE_DIR/build-cache-pruned" ]; then
@@ -125,7 +133,7 @@ run_deploy $((5 * GB_KB)) $((6 * GB_KB))
 result=1
 [ "$STATUS" -ne 0 ] && called "$PRUNE_ALL" && ! called "$BUILD" && ! called "$MIGRATE" &&
   ! called "$UP" && grep -q 'AIM_DEPLOY_MIN_FREE_GB' <<< "$OUTPUT" && result=0
-report "캐시를 비워도 모자라면 아무것도 바꾸지 않고 중단하며, 기준을 바꾸는 방법을 알려 준다" "$result"
+report "캐시를 비워도 모자라면 빌드·마이그레이션·재기동 없이 중단하며, 기준을 바꾸는 방법을 알려 준다" "$result"
 
 run_deploy $((18 * GB_KB)) $((40 * GB_KB)) AIM_DEPLOY_MIN_FREE_GB=18
 result=1
@@ -135,7 +143,18 @@ report "여유가 기준과 정확히 같으면 충분한 것으로 본다" "$re
 run_deploy $((18 * GB_KB - 1)) $((40 * GB_KB)) AIM_DEPLOY_MIN_FREE_GB=18
 result=1
 [ "$STATUS" -eq 0 ] && called "$PRUNE_ALL" && called "$BUILD" && result=0
-report "여유는 GB 단위로 내림해서 비교한다(1KB라도 모자라면 모자란 것)" "$result"
+report "기준에 1KB라도 모자라면 모자란 것으로 본다(반올림으로 넘기지 않는다)" "$result"
+
+run_deploy "$((40 * GB_KB))"$'\n'"$((5 * GB_KB))" $((40 * GB_KB))
+result=1
+[ "$STATUS" -eq 0 ] && called "$PRUNE_ALL" && called "$BUILD" && result=0
+report "Docker가 쓰는 파일시스템이 여럿이면 가장 적은 여유를 기준으로 삼는다" "$result"
+
+run_deploy $((40 * GB_KB + GB_KB / 2)) $((40 * GB_KB))
+result=1
+[ "$STATUS" -eq 0 ] && grep -q '빌드 전 40.5GB' <<< "$OUTPUT" &&
+  grep -q '빌드 후 40.5GB' <<< "$OUTPUT" && result=0
+report "기준을 조정할 근거로 빌드 전후의 여유 공간을 남긴다" "$result"
 
 run_deploy $((40 * GB_KB)) $((40 * GB_KB)) AIM_DEPLOY_MIN_FREE_GB=50
 result=1
@@ -151,6 +170,16 @@ run_deploy "" ""
 result=1
 [ "$STATUS" -ne 0 ] && ! called "$BUILD" && ! called "$UP" && result=0
 report "여유 공간을 읽지 못하면 빌드하지 않는다" "$result"
+
+run_deploy $((40 * GB_KB)) $((40 * GB_KB)) AIM_DEPLOY_MIN_FREE_GB=18GB
+result=1
+[ "$STATUS" -ne 0 ] && ! called "$BUILD" && result=0
+report "기준이 정수가 아니면(예: 18GB) 점검을 조용히 건너뛰지 않고 중단한다" "$result"
+
+run_deploy $((40 * GB_KB)) $((40 * GB_KB)) AIM_TEST_FAIL_CACHE_TRIM=1
+result=1
+[ "$STATUS" -eq 0 ] && called "$UP" && grep -q 'docker 정리 실패' <<< "$OUTPUT" && result=0
+report "배포 뒤 캐시 정리가 실패해도 배포는 끝나고, 실패를 숨기지 않는다" "$result"
 
 if [ "$FAILURES" -gt 0 ]; then
   echo "${FAILURES}개 실패"

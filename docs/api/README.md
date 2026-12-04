@@ -86,6 +86,10 @@
 
 프로젝트 일부 필드를 수정합니다. 최소 하나 이상의 필드가 필요합니다.
 
+`service_url`의 **호스트 이름**이 바뀌면 도메인 소유권 확인이 초기화됩니다(`is_verified: false`). 소유권은 호스트 단위로 확인하기 때문입니다. 경로·쿼리·스킴·포트만 바꾸면 유지되고, `www.` 유무나 서브도메인이 달라지는 것은 다른 호스트로 봅니다.
+
+초기화된 프로젝트는 다시 확인할 때까지 정기 검사가 멈추고, check run 생성과 배포 훅은 `409`를 반환합니다. `verification_token`은 바뀌지 않으므로, 새 호스트에 같은 meta tag가 있으면 `POST /projects/{project_id}/verify`를 다시 호출하기만 하면 됩니다.
+
 ### `DELETE /projects/{project_id}`
 
 프로젝트를 삭제합니다. 성공 시 `204`를 반환합니다.
@@ -112,11 +116,15 @@
 
 검증 성공 시 `status: "verified"`와 검증 상태를 반환합니다. 검증 실패 시 원격 응답 본문이나 내부 네트워크 정보를 노출하지 않고 `400`과 `{"detail": "Domain verification failed."}`를 반환합니다.
 
+meta tag를 가져오는 동안 `service_url`이 바뀌면 검증은 실패합니다. 확인한 주소가 저장된 주소와 같을 때만 검증 시각을 기록합니다.
+
 ## CheckRuns
 
 모든 CheckRun API는 `Authorization: Bearer <token>` 헤더를 요구합니다. 현재 사용자 소유 프로젝트의 check run만 생성·조회·취소할 수 있습니다.
 
 CheckRun 생성은 프로젝트가 도메인 검증된 경우에만 허용됩니다. 검증되지 않은 프로젝트는 `409`와 `{"detail": "Project must be verified before creating a check run."}`를 반환합니다.
+
+worker도 실행 직전에 검증 상태를 다시 확인합니다. 큐에서 기다리는 사이 검증이 초기화된 check run은 대상에 요청을 보내지 않고 `CANCELLED`로 끝납니다.
 
 ### `POST /projects/{project_id}/check-runs`
 

@@ -22,7 +22,7 @@ import {
 } from "@/lib/api";
 import { hasSession, notifySessionChanged } from "@/lib/auth";
 import { formatNullableDateTime } from "@/lib/format";
-import { isHttpUrl, normalizeServiceUrl } from "@/lib/serviceUrl";
+import { isHttpUrl, movesToAnotherHost, normalizeServiceUrl } from "@/lib/serviceUrl";
 import { LoginRequiredNotice, Metric, Notice } from "@/components/ui";
 
 type ProjectFormMode = "create" | "edit";
@@ -40,7 +40,15 @@ type ProjectFormState = {
 };
 
 type LoadState = "checking-auth" | "loading" | "ready" | "unauthorized" | "not-found" | "unavailable";
-type SubmitState = "idle" | "submitting" | "success" | "invalid" | "unauthorized" | "not-found" | "unavailable";
+type SubmitState =
+  | "idle"
+  | "submitting"
+  | "success"
+  | "verification-reset"
+  | "invalid"
+  | "unauthorized"
+  | "not-found"
+  | "unavailable";
 type VerificationState = "idle" | "loading" | "success" | "unauthorized" | "not-found" | "unavailable";
 type VerifyActionState =
   | "idle"
@@ -243,6 +251,17 @@ export function ProjectFormPageClient({
 
     setProject(result.project);
     setForm(formFromProject(result.project));
+
+    // 호스트가 바뀌면 서버가 도메인 인증을 초기화한다. 그때는 대시보드로 보내지 않고,
+    // 인증 패널이 있는 이 화면에서 다음 행동을 안내한다.
+    if (mode === "edit" && project?.is_verified && !result.project.is_verified) {
+      setSubmitState("verification-reset");
+      setSubmitMessage(VERIFICATION_RESET_MESSAGE);
+      setVerifyActionState("idle");
+      await loadVerification(result.project.id);
+      return;
+    }
+
     setSubmitState("success");
     setSubmitMessage(
       mode === "create"
@@ -281,6 +300,14 @@ export function ProjectFormPageClient({
     setVerification(result.verification);
     setVerificationState("success");
     setVerifyActionState("success");
+    if (result.verification.is_verified) {
+      // 다시 인증됐으면 "인증이 초기화되었습니다 … 검사는 실행되지 않습니다" 안내는
+      // 더 이상 사실이 아니다. 다른 저장 결과 메시지는 건드리지 않는다.
+      setSubmitState((current) => (current === "verification-reset" ? "idle" : current));
+      setSubmitMessage((current) =>
+        current === VERIFICATION_RESET_MESSAGE ? null : current
+      );
+    }
     setProject((currentProject) =>
       currentProject
         ? {
@@ -357,6 +384,9 @@ export function ProjectFormPageClient({
               onSubmit={handleSubmit}
               submitMessage={submitMessage}
               submitState={submitState}
+              verifiedServiceUrl={
+                mode === "edit" && project?.is_verified ? project.service_url : null
+              }
             />
 
             {mode === "edit" && project ? (
@@ -451,7 +481,8 @@ function ProjectForm({
   onChange,
   onSubmit,
   submitMessage,
-  submitState
+  submitState,
+  verifiedServiceUrl
 }: {
   form: ProjectFormState;
   mode: ProjectFormMode;
@@ -459,7 +490,13 @@ function ProjectForm({
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   submitMessage: string | null;
   submitState: SubmitState;
+  /** 지금 인증된 프로젝트의 저장된 서비스 URL. 인증 전이거나 새로 만드는 중이면 null. */
+  verifiedServiceUrl: string | null;
 }) {
+  // 도메인 인증은 호스트 단위다 — 저장하기 전에, 이 변경이 인증을 푼다는 것을 알린다.
+  const resetsVerification =
+    verifiedServiceUrl !== null && movesToAnotherHost(verifiedServiceUrl, form.serviceUrl);
+
   return (
     <form
       className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-2xl shadow-slate-200/60 dark:shadow-black/40"
@@ -485,6 +522,13 @@ function ProjectForm({
           value={form.name}
         />
         <TextField
+          hint={
+            verifiedServiceUrl === null
+              ? undefined
+              : resetsVerification
+                ? "호스트가 바뀝니다. 저장하면 도메인 인증이 초기화되고, 새 주소에서 다시 인증할 때까지 검사가 멈춥니다."
+                : null
+          }
           label="서비스 URL"
           name="service_url"
           onChange={(value) => onChange({ ...form, serviceUrl: value })}
@@ -595,12 +639,23 @@ function ProjectForm({
             : "프로젝트 저장"}
       </button>
 
-      {submitMessage && (
-        <StatusMessage
-          message={submitMessage}
-          tone={submitState === "success" ? "success" : "danger"}
-        />
-      )}
+      {/* 저장 결과는 화면을 보지 않는 사용자에게도 전해져야 한다. 내용이 없을 때도
+          영역을 남겨 둔다 — 메시지가 나타나는 순간을 스크린 리더가 읽으려면 알림
+          영역이 먼저 있어야 한다. */}
+      <div role="status">
+        {submitMessage && (
+          <StatusMessage
+            message={submitMessage}
+            tone={
+              submitState === "success"
+                ? "success"
+                : submitState === "verification-reset"
+                  ? "warning"
+                  : "danger"
+            }
+          />
+        )}
+      </div>
     </form>
   );
 }
@@ -1031,6 +1086,7 @@ function VerifyActionNotice({ verifyActionState }: { verifyActionState: VerifyAc
 }
 
 function TextField({
+  hint,
   label,
   name,
   onChange,
@@ -1040,6 +1096,8 @@ function TextField({
   type = "text",
   value
 }: {
+  /** 입력 아래에 띄우는 경고. null이면 알림 영역만 비워 두고, 생략하면 영역 자체가 없다. */
+  hint?: string | null;
   label: string;
   name: string;
   onChange: (value: string) => void;
@@ -1049,27 +1107,45 @@ function TextField({
   type?: "number" | "text";
   value: string;
 }) {
+  const hintId = `${name}-hint`;
+
   return (
-    <label className="block" htmlFor={name}>
-      <span className="text-sm font-semibold text-slate-600 dark:text-slate-300">{label}</span>
-      <div className="mt-2 flex overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 ring-cyan-300/0 transition focus-within:border-cyan-500 focus-within:ring-4 focus-within:ring-cyan-500/20">
-        <input
-          className="min-w-0 flex-1 bg-transparent px-4 py-3 text-sm text-slate-900 dark:text-white outline-none placeholder:text-slate-400 dark:placeholder:text-slate-500"
-          id={name}
-          min={type === "number" ? 0 : undefined}
-          onChange={(event) => onChange(event.target.value)}
-          placeholder={placeholder}
-          required={required}
-          type={type}
-          value={value}
-        />
-        {suffix && (
-          <span className="border-l border-slate-200 dark:border-slate-800 px-3 py-3 text-xs font-bold uppercase tracking-[0.12em] text-slate-400 dark:text-slate-500">
-            {suffix}
-          </span>
-        )}
-      </div>
-    </label>
+    <div>
+      <label className="block" htmlFor={name}>
+        <span className="text-sm font-semibold text-slate-600 dark:text-slate-300">{label}</span>
+        <div className="mt-2 flex overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 ring-cyan-300/0 transition focus-within:border-cyan-500 focus-within:ring-4 focus-within:ring-cyan-500/20">
+          <input
+            aria-describedby={hint ? hintId : undefined}
+            className="min-w-0 flex-1 bg-transparent px-4 py-3 text-sm text-slate-900 dark:text-white outline-none placeholder:text-slate-400 dark:placeholder:text-slate-500"
+            id={name}
+            min={type === "number" ? 0 : undefined}
+            onChange={(event) => onChange(event.target.value)}
+            placeholder={placeholder}
+            required={required}
+            type={type}
+            value={value}
+          />
+          {suffix && (
+            <span className="border-l border-slate-200 dark:border-slate-800 px-3 py-3 text-xs font-bold uppercase tracking-[0.12em] text-slate-400 dark:text-slate-500">
+              {suffix}
+            </span>
+          )}
+        </div>
+      </label>
+      {hint !== undefined && (
+        // 내용이 없을 때도 영역은 남겨 둔다 — 경고가 나타나는 순간을 스크린 리더가
+        // 읽으려면 알림 영역이 먼저 있어야 한다.
+        <p
+          className={
+            hint ? "mt-2 text-xs leading-5 text-amber-700 dark:text-amber-300" : "sr-only"
+          }
+          id={hintId}
+          role="status"
+        >
+          {hint}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -1078,14 +1154,16 @@ function StatusMessage({
   tone
 }: {
   message: string;
-  tone: "success" | "danger";
+  tone: "success" | "warning" | "danger";
 }) {
   return (
     <p
       className={`mt-4 rounded-2xl border p-4 text-sm leading-6 ${
         tone === "success"
           ? "border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300"
-          : "border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950 text-rose-800 dark:text-rose-300"
+          : tone === "warning"
+            ? "border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950 text-amber-800 dark:text-amber-300"
+            : "border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950 text-rose-800 dark:text-rose-300"
       }`}
     >
       {message}
@@ -1277,7 +1355,13 @@ function parseIntegerInRange(value: string, min: number, max: number): number | 
   return parsed;
 }
 
-const projectMutationMessage: Record<Exclude<SubmitState, "idle" | "submitting" | "success">, string> = {
+const VERIFICATION_RESET_MESSAGE =
+  "프로젝트 설정을 저장했습니다. 서비스 URL의 호스트가 바뀌어 도메인 인증이 초기화되었습니다. 새 주소에 meta 태그가 배포되어 있는지 확인한 뒤 'Meta 태그 확인'으로 다시 인증하세요. 그때까지 검사는 실행되지 않습니다.";
+
+const projectMutationMessage: Record<
+  Exclude<SubmitState, "idle" | "submitting" | "success" | "verification-reset">,
+  string
+> = {
   invalid:
     "프로젝트 정보를 저장하지 못했습니다. URL이 허용되지 않았거나 입력값이 범위를 벗어났습니다.",
   unauthorized: "로그인 세션이 만료되었습니다. 다시 로그인하세요.",

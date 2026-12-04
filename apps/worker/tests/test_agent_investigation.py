@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import pytest
@@ -47,6 +48,8 @@ def seed_project(session: Session) -> Project:
         service_url=SERVICE_URL,
         response_time_threshold_ms=500,
         quality_score_threshold=80,
+        # 조사 대상은 검사가 돈 프로젝트다 — 검사는 인증된 프로젝트에서만 돈다.
+        verified_at=datetime.now(UTC),
     )
     session.add(project)
     session.commit()
@@ -346,6 +349,51 @@ def test_trigger_recheck_queue_unavailable_is_conservative(
     result = DbToolbox(session, project=project, check_run=check_run).trigger_recheck()
 
     assert result.reproduced is True  # 재검사 불능 → 보수적으로 재현 간주(G2 안전)
+
+
+def test_trigger_recheck_does_not_scan_a_project_that_lost_its_verification(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """도메인 인증이 풀린 프로젝트에는 재검사도 시나리오 실행도 만들지 않는다.
+
+    서비스 URL의 호스트를 옮기면 인증이 풀리고, 워커는 그 프로젝트의 검사를 대상에
+    접속하지 않고 취소한다. 그 상태에서 재검사를 만들면 오지 않을 점수를 timeout까지
+    기다리고, 그동안 시나리오 실행만 돈다.
+    """
+    project = seed_project(session)
+    check_run = seed_check_run(session, project)
+    seed_failing_scenario(session, project, check_run)
+    project.verified_at = None
+    session.commit()
+    enqueued: list[UUID] = []
+
+    def fake_enqueue_check(*, check_run_id: UUID) -> str:
+        enqueued.append(check_run_id)
+        return str(check_run_id)
+
+    def fake_enqueue_scenario(*, scenario_run_id: UUID) -> str:
+        enqueued.append(scenario_run_id)
+        return str(scenario_run_id)
+
+    monkeypatch.setattr(scan_queue, "enqueue_check_run", fake_enqueue_check)
+    monkeypatch.setattr(scan_queue, "enqueue_scenario_run", fake_enqueue_scenario)
+    check_runs_before = set(session.scalars(select(CheckRun.id)).all())
+    scenario_runs_before = set(session.scalars(select(ScenarioRun.id)).all())
+
+    toolbox = DbToolbox(
+        session,
+        project=project,
+        check_run=check_run,
+        recheck_timeout_seconds=0.05,
+        sleep=lambda _seconds: None,
+    )
+    result = toolbox.trigger_recheck()
+
+    assert result.reproduced is True  # 재검사 불능 → 보수적으로 재현 간주(G2 안전)
+    assert enqueued == []
+    assert toolbox.recheck_check_run_id is None
+    assert set(session.scalars(select(CheckRun.id)).all()) == check_runs_before
+    assert set(session.scalars(select(ScenarioRun.id)).all()) == scenario_runs_before
 
 
 def test_run_investigation_persists_trace(session: Session) -> None:

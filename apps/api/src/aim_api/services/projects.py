@@ -1,3 +1,4 @@
+import logging
 from uuid import UUID
 
 from pydantic import HttpUrl
@@ -8,7 +9,9 @@ from aim_api.models.check_run import CheckRun, CheckRunStatus
 from aim_api.models.project import Project
 from aim_api.models.scanner_result import ScoreResult
 from aim_api.schemas.project import ProjectCreate, ProjectUpdate
-from aim_api.url_validation import validate_service_url
+from aim_api.url_validation import has_same_hostname, validate_service_url
+
+logger = logging.getLogger(__name__)
 
 
 def validated_webhook_url(url: HttpUrl | None) -> str | None:
@@ -84,6 +87,35 @@ def get_project(session: Session, *, owner_id: UUID, project_id: UUID) -> Projec
     return project
 
 
+def lock_project_row(session: Session, project: Project) -> None:
+    """프로젝트 행을 잠그고 최신 값으로 다시 읽는다.
+
+    서비스 URL 변경과 도메인 인증 확인은 둘 다 "지금의 URL과 인증 상태"를 읽고
+    그 판단으로 쓴다. 한쪽이 읽고 쓰는 사이에 다른 쪽이 커밋하면 새 호스트에 옛
+    호스트의 인증이 남는다 — 인증하지 않은 호스트로 검사가 나가는 상태다. 두
+    흐름 모두 판단 직전에 이 잠금을 잡아 서로를 기다리게 한다.
+
+    아직 flush하지 않은 변경은 다시 읽으면서 사라지므로 다른 필드를 고치기 전에
+    부른다. 외래 키가 참조하는 열은 바꾸지 않으니 FOR NO KEY UPDATE로 잡아, 같은
+    프로젝트에 검사 기록이 쌓이는 것은 막지 않는다.
+    """
+    session.refresh(project, with_for_update={"key_share": True})
+
+
+def change_service_url(session: Session, *, project: Project, new_service_url: str) -> None:
+    lock_project_row(session, project)
+    if project.is_verified and not has_same_hostname(project.service_url, new_service_url):
+        # 소유권은 호스트 단위로 증명된다 — 다른 호스트로 옮기면 그 증명은 더 이상
+        # 유효하지 않다. 토큰은 그대로 두어, 새 호스트에 같은 태그가 있으면 다시
+        # 확인만 하면 된다.
+        project.verified_at = None
+        logger.info(
+            "Domain verification reset because the service URL moved to another host.",
+            extra={"project_id": str(project.id)},
+        )
+    project.service_url = new_service_url
+
+
 def update_project(
     session: Session,
     *,
@@ -94,11 +126,23 @@ def update_project(
     project = get_project(session, owner_id=owner_id, project_id=project_id)
     updated_fields = payload.model_fields_set
 
+    # DNS를 확인하는 검증은 행을 잠그기 전에 끝낸다 — 잠금을 쥔 채 네트워크를
+    # 기다리지 않는다.
+    new_service_url: str | None = None
+    if "service_url" in updated_fields and payload.service_url is not None:
+        new_service_url = str(payload.service_url)
+        validate_service_url(new_service_url)
+    new_alert_webhook_url = (
+        validated_webhook_url(payload.alert_webhook_url)
+        if "alert_webhook_url" in updated_fields
+        else None
+    )
+
+    # 서비스 URL은 다른 필드보다 먼저 바꾼다 — 행을 잠그며 다시 읽기 때문이다.
+    if new_service_url is not None:
+        change_service_url(session, project=project, new_service_url=new_service_url)
     if "name" in updated_fields and payload.name is not None:
         project.name = payload.name
-    if "service_url" in updated_fields and payload.service_url is not None:
-        validate_service_url(str(payload.service_url))
-        project.service_url = str(payload.service_url)
     if "description" in updated_fields:
         project.description = payload.description
     if "environment" in updated_fields and payload.environment is not None:
@@ -125,7 +169,7 @@ def update_project(
             else None
         )
     if "alert_webhook_url" in updated_fields:
-        project.alert_webhook_url = validated_webhook_url(payload.alert_webhook_url)
+        project.alert_webhook_url = new_alert_webhook_url
 
     session.commit()
     session.refresh(project)

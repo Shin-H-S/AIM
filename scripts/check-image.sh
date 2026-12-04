@@ -13,16 +13,18 @@ KIND="${1:?$usage}"
 IMAGE="${2:?$usage}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 FAILED=0
+PASSED=()
 
-# GitHub Actions에서는 실패 내용을 주석으로도 남긴다 — 로그를 열지 않아도 무엇이
-# 깨졌는지 보인다.
-annotate_failure() {
+# GitHub Actions에서는 결과를 주석으로도 남긴다 — 로그를 열지 않아도 무엇이 깨졌는지,
+# 무엇을 확인하고 통과했는지 보인다.
+#   annotate <error|notice> <내용>
+annotate() {
   [ "${GITHUB_ACTIONS:-}" = "true" ] || return 0
-  local message="$1"
+  local level="$1" message="$2"
   message="${message//'%'/%25}"
   message="${message//$'\r'/%0D}"
   message="${message//$'\n'/%0A}"
-  echo "::error title=${KIND} image::${message}"
+  echo "::${level} title=${KIND} image::${message}"
 }
 
 # check <이름> <명령...>: 명령이 성공하면 ok, 실패하면 출력 끝부분과 함께 FAIL.
@@ -31,13 +33,14 @@ check() {
   shift
   if output="$("$@" 2>&1)"; then
     echo "ok   - ${name}"
+    PASSED+=("$name")
     return
   fi
   FAILED=1
   echo "FAIL - ${name}"
   output="$(tail -n 25 <<< "$output")"
   sed 's/^/       /' <<< "$output"
-  annotate_failure "${name}"$'\n'"${output}"
+  annotate error "${name}"$'\n'"${output}"
 }
 
 in_image() { docker run --rm "$IMAGE" "$@"; }
@@ -93,5 +96,9 @@ case "$KIND" in
     exit 2
     ;;
 esac
+
+if [ "$FAILED" -eq 0 ]; then
+  annotate notice "통과 ${#PASSED[@]}개: $(printf '%s / ' "${PASSED[@]}" | sed 's| / $||')"
+fi
 
 exit "$FAILED"

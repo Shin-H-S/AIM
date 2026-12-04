@@ -59,8 +59,14 @@ RUN uv sync --frozen --no-dev --no-install-project
 # 그 위치는 Playwright에게 묻는다. 디렉토리 이름은 버전과 CPU 구조에 따라 달라서
 # (arm64에서 1.60은 chrome-linux, 1.65는 chrome-linux-arm64) 이름으로 찾으면 Playwright를
 # 올릴 때 빌드가 깨진다.
+#
+# libatomic1: Playwright 1.65의 드라이버(패키지에 들어 있는 node)가 arm64에서 이
+# 라이브러리를 요구하는데 slim 이미지에는 없다. 없으면 `playwright` 명령이 시작하지
+# 못하고, 시나리오 실행도 같은 이유로 실패한다.
 USER root
-RUN playwright install --with-deps chromium \
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends libatomic1 \
+    && playwright install --with-deps chromium \
     && chromium_path="$(python -c 'from playwright.sync_api import sync_playwright; playwright = sync_playwright().start(); print(playwright.chromium.executable_path); playwright.stop()')" \
     && test -x "${chromium_path}" \
     && ln -s "${chromium_path}" /usr/local/bin/chromium \

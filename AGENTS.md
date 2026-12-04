@@ -602,6 +602,22 @@ pnpm --filter @aim/web e2e
 없으므로 DB에서 마킹) — 그 단계의 실검증은 lab 실험대 도그푸딩이 담당한다.
 인증 흐름을 바꾸는 작업(쿠키 전환 등)은 이 스위트가 통과해야 한다.
 
+### Deploy script and images
+
+`scripts/deploy.sh`를 바꿨다면 빌드 전 디스크 점검 테스트를 돌린다. 가짜
+`docker`·`df` 위에서 실제 스크립트를 실행하므로 Docker 없이도 돈다.
+
+```bash
+bash scripts/test-deploy-disk-guard.sh
+```
+
+Dockerfile이나 잠금 파일을 바꿨다면 push 뒤 GitHub Actions의 `Deploy tooling` 결과를
+확인한다. pytest와 E2E는 소스를 직접 실행할 뿐 이미지를 만들지 않으므로, 이미지가
+깨져도 거기서는 전부 통과한다. 이 워크플로가 운영과 같은 arm64에서 API·워커 이미지를
+빌드해 실행 계정(aim 999:999), 쓰기 권한, Chromium·Lighthouse 실행, 레이어 순서
+(소스만 바뀌었을 때 다시 만들어지는 레이어 64MB 이하)를 확인한다. 배경은
+[docs/deployment/vm-compose.md](docs/deployment/vm-compose.md)의 "배포 스크립트" 절.
+
 Use the repository’s actual scripts if they differ.
 
 Important test targets:

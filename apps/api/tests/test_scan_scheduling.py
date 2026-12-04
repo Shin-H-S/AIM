@@ -5,7 +5,10 @@ import pytest
 from aim_api.models.check_run import CheckRun, CheckRunStatus
 from aim_api.models.project import Project
 from aim_api.models.user import User
+from aim_api.schemas.project import ProjectUpdate
+from aim_api.services import projects as project_service
 from aim_api.services import scan_scheduling
+from pydantic import HttpUrl
 from sqlalchemy.orm import Session
 
 NOW = datetime(2026, 7, 4, 12, 0, 0, tzinfo=UTC)
@@ -89,6 +92,26 @@ def test_unverified_project_is_not_due(session: Session) -> None:
 def test_project_without_owner_is_not_due(session: Session) -> None:
     create_project(session, has_owner=False)
 
+    assert list_due_project_ids(session) == []
+
+
+def test_project_moved_to_another_host_is_not_due_until_reverified(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(project_service, "validate_service_url", lambda _: None)
+    project = create_project(session)
+    assert project.owner_id is not None
+    assert list_due_project_ids(session) == [project.id]
+
+    project_service.update_project(
+        session,
+        owner_id=project.owner_id,
+        project_id=project.id,
+        payload=ProjectUpdate(service_url=HttpUrl("https://example.org")),
+    )
+
+    # 인증은 example.com에 대한 것이었다 — 인증하지 않은 호스트로는 정기 검사가 나가지 않는다.
     assert list_due_project_ids(session) == []
 
 

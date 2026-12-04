@@ -7,6 +7,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 from aim_api.models.project import Project, generate_verification_token
+from aim_api.services.projects import lock_project_row
 from aim_api.url_validation import validate_service_url
 
 MAX_REDIRECTS = 3
@@ -67,10 +68,18 @@ def verify_project_domain(
     project = ensure_verification_token(session, project)
     token = require_verification_token(project)
     fetch_html = html_fetcher or fetch_verification_html
-    html = fetch_html(project.service_url)
+    checked_service_url = project.service_url
+    html = fetch_html(checked_service_url)
 
     if not contains_verification_meta_tag(html, token):
         raise DomainVerificationError("Verification meta tag was not found.")
+
+    # 태그를 가져오는 동안 서비스 URL이 바뀌었을 수 있다 — 응답 시간은 대상 사이트가
+    # 정하므로 그 틈은 얼마든지 벌어진다. 방금 확인한 주소가 지금도 이 프로젝트의
+    # 주소일 때만 인증한다.
+    lock_project_row(session, project)
+    if project.service_url != checked_service_url:
+        raise DomainVerificationError("Service URL changed during verification.")
 
     project.verified_at = datetime.now(UTC)
     session.commit()

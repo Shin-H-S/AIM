@@ -812,6 +812,49 @@ def test_run_check_run_does_not_override_cancelled_run(session: Session) -> None
     assert check_run.failure_reason is None
 
 
+def test_run_check_run_does_not_contact_a_project_that_lost_its_verification(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    check_run = create_check_run(session, status=CheckRunStatus.QUEUED)
+    project = session.get(Project, check_run.project_id)
+    assert project is not None
+    # 검사가 큐에서 기다리는 사이 서비스 URL이 다른 호스트로 바뀌어 인증이 풀렸다.
+    project.service_url = "https://example.org/"
+    project.verified_at = None
+    session.commit()
+    contacted_urls: list[str] = []
+
+    def record_availability_scan(service_url: str) -> AvailabilityScanResult:
+        contacted_urls.append(service_url)
+        return available_result(service_url)
+
+    def record_ssl_inspection(service_url: str) -> SslInspectionResult:
+        contacted_urls.append(service_url)
+        return valid_ssl_result(service_url)
+
+    def record_lighthouse_scan(service_url: str) -> LighthouseScanResult:
+        contacted_urls.append(service_url)
+        return successful_lighthouse_result(service_url)
+
+    monkeypatch.setattr(tasks, "scan_http_availability", record_availability_scan)
+    monkeypatch.setattr(tasks, "inspect_ssl_certificate", record_ssl_inspection)
+    monkeypatch.setattr(tasks, "run_lighthouse_scan", record_lighthouse_scan)
+
+    tasks.run_check_run.run(str(check_run.id))
+
+    session.refresh(check_run)
+    # 인증하지 않은 호스트로는 요청이 한 건도 나가지 않는다.
+    assert contacted_urls == []
+    assert session.scalars(select(AvailabilityResult)).all() == []
+    assert session.scalars(select(SslResult)).all() == []
+    assert session.scalars(select(LighthouseResult)).all() == []
+    # 대상 서비스가 실패한 것이 아니라 검사를 하지 않은 것이다 — 실패로 기록하지 않는다.
+    assert check_run.status == CheckRunStatus.CANCELLED.value
+    assert check_run.failure_reason is None
+    assert check_run.finished_at is not None
+
+
 def test_run_check_run_records_unexpected_scan_failure(
     session: Session,
     monkeypatch: pytest.MonkeyPatch,

@@ -362,6 +362,263 @@ def test_verify_project_domain_fails_without_meta_tag(
     assert "No token" not in response.text
 
 
+def create_verified_project(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    headers: dict[str, str],
+) -> dict[str, Any]:
+    """https://example.com 을 실제 인증 엔드포인트로 인증한 프로젝트."""
+    project = create_project(client, headers=headers)
+    verification = client.get(f"/projects/{project['id']}/verification", headers=headers).json()
+    token = verification["verification_token"]
+    monkeypatch.setattr(
+        domain_verification,
+        "fetch_verification_html",
+        lambda _: f'<html><head><meta name="aim-verification" content="{token}" /></head></html>',
+    )
+
+    response = client.post(f"/projects/{project['id']}/verify", headers=headers)
+
+    assert response.status_code == 200
+    assert response.json()["is_verified"] is True
+    return project
+
+
+@pytest.mark.parametrize(
+    "new_service_url",
+    [
+        "https://example.org",
+        "https://www.example.com",
+        "https://app.example.com",
+        "https://example.com.attacker.test",
+        "https://attacker.test/example.com",
+        "https://attacker.test/?next=https://example.com",
+    ],
+)
+def test_update_project_resets_verification_when_the_host_changes(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    new_service_url: str,
+) -> None:
+    headers = authenticated_headers(client)
+    project = create_verified_project(client, monkeypatch, headers)
+
+    response = client.patch(
+        f"/projects/{project['id']}",
+        json={"service_url": new_service_url},
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["is_verified"] is False
+    verification = client.get(f"/projects/{project['id']}/verification", headers=headers).json()
+    assert verification["is_verified"] is False
+    assert verification["verified_at"] is None
+
+
+@pytest.mark.parametrize(
+    "new_service_url",
+    [
+        "https://example.com/pricing",
+        "https://example.com/?ref=aim",
+        "https://EXAMPLE.com",
+        "http://example.com",
+        "https://example.com:8443",
+    ],
+)
+def test_update_project_keeps_verification_when_the_host_is_unchanged(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    new_service_url: str,
+) -> None:
+    headers = authenticated_headers(client)
+    project = create_verified_project(client, monkeypatch, headers)
+    verified_at = client.get(f"/projects/{project['id']}/verification", headers=headers).json()[
+        "verified_at"
+    ]
+
+    response = client.patch(
+        f"/projects/{project['id']}",
+        json={"service_url": new_service_url},
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["is_verified"] is True
+    verification = client.get(f"/projects/{project['id']}/verification", headers=headers).json()
+    assert verification["verified_at"] == verified_at
+
+
+def test_update_project_keeps_verification_when_the_service_url_is_not_sent(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headers = authenticated_headers(client)
+    project = create_verified_project(client, monkeypatch, headers)
+
+    response = client.patch(
+        f"/projects/{project['id']}",
+        json={"name": "Renamed", "scan_interval_minutes": 120},
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["is_verified"] is True
+
+
+def test_rejected_service_url_leaves_verification_untouched(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headers = authenticated_headers(client)
+    project = create_verified_project(client, monkeypatch, headers)
+
+    def reject_service_url(_: str) -> None:
+        raise UrlValidationError("Internal details must not be exposed.")
+
+    monkeypatch.setattr(project_service, "validate_service_url", reject_service_url)
+
+    response = client.patch(
+        f"/projects/{project['id']}",
+        json={"service_url": "https://internal.example.org"},
+        headers=headers,
+    )
+    stored = client.get(f"/projects/{project['id']}", headers=headers).json()
+
+    assert response.status_code == 422
+    assert stored["service_url"] == "https://example.com/"
+    assert stored["is_verified"] is True
+
+
+def test_host_change_blocks_new_check_runs_until_the_new_host_is_verified(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headers = authenticated_headers(client)
+    project = create_verified_project(client, monkeypatch, headers)
+
+    client.patch(
+        f"/projects/{project['id']}",
+        json={"service_url": "https://example.org"},
+        headers=headers,
+    )
+    response = client.post(f"/projects/{project['id']}/check-runs", json={}, headers=headers)
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "detail": "Project must be verified before creating a check run.",
+    }
+
+
+def test_same_meta_tag_verifies_the_new_host_after_a_host_change(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headers = authenticated_headers(client)
+    project = create_verified_project(client, monkeypatch, headers)
+    token = client.get(f"/projects/{project['id']}/verification", headers=headers).json()[
+        "verification_token"
+    ]
+    client.patch(
+        f"/projects/{project['id']}",
+        json={"service_url": "https://example.org"},
+        headers=headers,
+    )
+    fetched_urls: list[str] = []
+
+    def serve_meta_tag(url: str) -> str:
+        fetched_urls.append(url)
+        return f'<html><head><meta name="aim-verification" content="{token}" /></head></html>'
+
+    monkeypatch.setattr(domain_verification, "fetch_verification_html", serve_meta_tag)
+
+    unverified = client.get(f"/projects/{project['id']}/verification", headers=headers).json()
+    response = client.post(f"/projects/{project['id']}/verify", headers=headers)
+
+    # 토큰은 그대로다 — 사이트를 새 도메인으로 옮긴 사용자는 태그를 다시 심지 않아도 된다.
+    assert unverified["verification_token"] == token
+    assert unverified["is_verified"] is False
+    assert response.status_code == 200
+    assert response.json()["is_verified"] is True
+    # 재인증은 새 주소를 확인한다.
+    assert fetched_urls == ["https://example.org/"]
+
+
+def test_verification_is_not_stamped_on_a_host_swapped_in_while_the_tag_was_being_fetched(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headers = authenticated_headers(client)
+    project = create_project(client, headers=headers)
+    token = client.get(f"/projects/{project['id']}/verification", headers=headers).json()[
+        "verification_token"
+    ]
+
+    def serve_meta_tag_after_the_host_changes(_: str) -> str:
+        # 인증 확인이 example.com의 응답을 기다리는 사이에 서비스 URL이 다른 호스트로 바뀐다.
+        # 응답 시간은 대상 사이트가 정하므로, 이 틈은 사이트 주인이 원하는 만큼 벌릴 수 있다.
+        swapped = client.patch(
+            f"/projects/{project['id']}",
+            json={"service_url": "https://example.org"},
+            headers=headers,
+        )
+        assert swapped.status_code == 200
+        return f'<html><head><meta name="aim-verification" content="{token}" /></head></html>'
+
+    monkeypatch.setattr(
+        domain_verification,
+        "fetch_verification_html",
+        serve_meta_tag_after_the_host_changes,
+    )
+
+    response = client.post(f"/projects/{project['id']}/verify", headers=headers)
+    stored = client.get(f"/projects/{project['id']}", headers=headers).json()
+
+    # 태그는 example.com에서 확인했다 — 그 증명을 example.org에 찍으면 안 된다.
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Domain verification failed."}
+    assert stored["service_url"] == "https://example.org/"
+    assert stored["is_verified"] is False
+
+
+def test_host_change_resets_a_verification_that_landed_while_the_new_url_was_being_validated(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headers = authenticated_headers(client)
+    project = create_project(client, headers=headers)
+    token = client.get(f"/projects/{project['id']}/verification", headers=headers).json()[
+        "verification_token"
+    ]
+    monkeypatch.setattr(
+        domain_verification,
+        "fetch_verification_html",
+        lambda _: f'<html><head><meta name="aim-verification" content="{token}" /></head></html>',
+    )
+
+    def verify_the_old_host_then_accept(_: str) -> None:
+        # 새 URL의 DNS를 확인하는 사이에, 다른 요청이 example.com 인증을 끝낸다.
+        verified = client.post(f"/projects/{project['id']}/verify", headers=headers)
+        assert verified.status_code == 200
+        assert verified.json()["is_verified"] is True
+
+    monkeypatch.setattr(project_service, "validate_service_url", verify_the_old_host_then_accept)
+
+    response = client.patch(
+        f"/projects/{project['id']}",
+        json={"service_url": "https://example.org"},
+        headers=headers,
+    )
+    verification = client.get(f"/projects/{project['id']}/verification", headers=headers).json()
+
+    # URL 변경은 요청을 시작할 때 읽어 둔 "미인증"을 믿으면 안 된다.
+    assert response.status_code == 200
+    assert response.json()["service_url"] == "https://example.org/"
+    assert response.json()["is_verified"] is False
+    assert verification["is_verified"] is False
+    assert verification["verified_at"] is None
+
+
 def test_list_projects_returns_only_current_users_projects(client: TestClient) -> None:
     owner_headers = authenticated_headers(client, "owner@example.com")
     other_headers = authenticated_headers(client, "other@example.com")

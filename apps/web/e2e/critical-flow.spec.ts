@@ -99,6 +99,41 @@ test.describe.serial("핵심 플로우", () => {
     await expect(page.getByText("검사가 아직 진행 중입니다.")).toBeVisible();
   });
 
+  test("서비스 URL의 호스트를 바꾸면 도메인 인증이 초기화되고 재인증을 안내한다", async ({ page }) => {
+    await logIn(page);
+    const card = page.locator("article").filter({ hasText: projectName }).first();
+    await card.getByRole("link", { name: "설정" }).click();
+    await page.waitForURL(/\/projects\/[0-9a-f-]+\/settings/);
+    // 앞 단계에서 인증해 둔 상태로 출발한다.
+    await expect(page.getByText("인증됨", { exact: true })).toBeVisible();
+
+    // 경로만 바꾸는 것은 같은 호스트다 — 경고하지 않는다.
+    await page.locator("#service_url").fill("https://example.com/pricing");
+    await expect(page.getByText(/도메인 인증이 초기화/)).toHaveCount(0);
+
+    // 호스트가 바뀌면 저장하기 전에 결과를 알린다.
+    await page.locator("#service_url").fill("https://example.org");
+    await expect(page.getByText(/저장하면 도메인 인증이 초기화/)).toBeVisible();
+
+    await page.getByRole("button", { name: "프로젝트 저장" }).click();
+
+    // 저장 뒤 대시보드로 떠나지 않는다 — 인증이 풀렸다는 사실과 다음 행동을
+    // 인증 패널이 있는 이 화면에서 보여 준다. 화면을 보지 않는 사용자에게도
+    // 전해지도록 알림 영역(role="status") 안에 나와야 한다.
+    await expect(
+      page.getByRole("status").filter({ hasText: /도메인 인증이 초기화되었습니다/ })
+    ).toBeVisible();
+    await expect(page).toHaveURL(/\/projects\/[0-9a-f-]+\/settings/);
+    await expect(page.getByText("미인증", { exact: true })).toBeVisible();
+    await expect(page.locator("#service_url")).toHaveValue("https://example.org/");
+
+    // 대시보드도 인증 대기로 돌아간다.
+    await page.goto("/dashboard");
+    await expect(
+      page.getByRole("link", { name: new RegExp(`${projectName}.*인증 대기`) })
+    ).toBeVisible();
+  });
+
   test("로그아웃하면 대시보드가 로그인으로 안내한다", async ({ page }) => {
     await logIn(page);
     // 로그아웃은 계정 드롭다운(aria-label="계정 메뉴") 안의 menuitem이다.

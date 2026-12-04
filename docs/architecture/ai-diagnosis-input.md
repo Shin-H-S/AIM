@@ -7,7 +7,8 @@ AIM의 AI diagnosis는 애플리케이션 로직이 계산한 결정론적 결�
 - CheckRun 기본 정보
 - availability, SSL, Lighthouse 결과
 - 결정론적 score/risk 결과
-- 직전 run 비교 결과
+- 직전 run 비교 결과 (사실 기록 — evidence `run-comparison`)
+- 평소 대비 회귀 판정 (evidence `regression-judgment`, 판정한 카테고리가 있을 때)
 - linked ScenarioRun, step result, console error, failed network request
 - artifact metadata
 - AI에 전달할 evidence item
@@ -15,6 +16,8 @@ AIM의 AI diagnosis는 애플리케이션 로직이 계산한 결정론적 결�
 - generation rule
 
 `aim_api.services.ai_diagnosis_inputs.build_ai_diagnosis_input`은 CheckRun id를 기준으로 availability, SSL, Lighthouse, score, comparison, linked ScenarioRun evidence, artifact metadata를 조회합니다. 이후 LLM에 바로 넘길 수 있는 evidence item과 statement를 생성합니다.
+
+회귀에 대한 경고 statement(`usual-range-regression`)는 직전 run과의 차이가 아니라 점수와 함께 저장된 [평소 대비 회귀 판정](regression-judgment.md)에서 만듭니다. 회귀로 판정된 카테고리가 있을 때만 하나 만들고, 직전 run 비교는 evidence로만 남습니다.
 
 핵심 제약은 다음과 같습니다.
 

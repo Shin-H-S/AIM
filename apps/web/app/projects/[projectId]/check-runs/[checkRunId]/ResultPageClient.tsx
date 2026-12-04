@@ -56,7 +56,14 @@ import {
   formatMilliseconds
 } from "@/lib/format";
 import {
+  buildFactDeltaText,
+  buildUsualRangeRow,
+  type UsualRangeChip,
+  type UsualRangeRow
+} from "@/lib/regressionJudgment";
+import {
   buildBreakdownSummary,
+  regressionStabilityHint,
   scoreCategoryLabel,
   scoreGateLabel,
   scoreReasonText
@@ -815,87 +822,49 @@ function VerdictCard({
   );
 }
 
-function DeltaChip({
-  label,
-  unit = "",
-  invert = false,
-  value
-}: {
-  label: string;
-  unit?: string;
-  invert?: boolean;
-  value: number;
-}) {
-  const isImprovement = invert ? value < 0 : value > 0;
-  const chipClassName = isImprovement
-    ? "bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400 ring-emerald-200 dark:ring-emerald-900"
-    : "bg-rose-50 dark:bg-rose-950 text-rose-700 dark:text-rose-300 ring-rose-200 dark:ring-rose-900";
-  const formatted = value > 0 ? `+${value}` : `${value}`;
+// 변화 카드(DeltaStripCard)의 글자 톤. 색은 "평소 대비" 줄의 판정(회귀·개선)에만 쓰고,
+// 직전·기준점 검사와의 차이는 판정이 아니라 사실이므로 회색으로 적는다 —
+// docs/decisions/0003-noise-aware-regression-judgment.md
+const deltaRowLabelClassName =
+  "w-20 shrink-0 text-xs font-semibold text-slate-400 dark:text-slate-500";
+const deltaFactTextClassName = "break-keep text-xs leading-5 text-slate-600 dark:text-slate-300";
+const deltaMutedTextClassName = "text-xs text-slate-400 dark:text-slate-500";
 
-  return (
-    <span
-      className={`whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-bold ring-1 ${chipClassName}`}
-    >
-      {label} {formatted}
-      {unit}
-    </span>
-  );
-}
-
-type DeltaEntry = {
-  key: string;
-  label: string;
-  value: number | null;
+const usualRangeChipClassName: Record<UsualRangeChip["tone"], string> = {
+  regressed:
+    "bg-rose-50 dark:bg-rose-950 text-rose-700 dark:text-rose-300 ring-rose-200 dark:ring-rose-900",
+  improved:
+    "bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400 ring-emerald-200 dark:ring-emerald-900"
 };
 
-function buildScoreDeltaEntries(deltas: {
-  overall_score_delta: number | null;
-  availability_score_delta: number | null;
-  performance_score_delta: number | null;
-  web_performance_score_delta: number | null;
-  accessibility_score_delta: number | null;
-  seo_basic_quality_score_delta: number | null;
-}): DeltaEntry[] {
-  return [
-    { key: "overall", label: "종합", value: deltas.overall_score_delta },
-    { key: "availability", label: "가용성", value: deltas.availability_score_delta },
-    { key: "performance", label: "성능", value: deltas.performance_score_delta },
-    { key: "web_performance", label: "웹 성능", value: deltas.web_performance_score_delta },
-    { key: "accessibility", label: "접근성", value: deltas.accessibility_score_delta },
-    { key: "seo", label: "SEO/품질", value: deltas.seo_basic_quality_score_delta }
-  ].filter((entry) => entry.value !== null && entry.value !== 0);
-}
-
-function DeltaChipRow({
-  entries,
-  responseTimeDeltaMs,
-  riskChanged
-}: {
-  entries: DeltaEntry[];
-  responseTimeDeltaMs: number | null;
-  riskChanged: boolean;
-}) {
-  const hasResponseChip = responseTimeDeltaMs !== null && responseTimeDeltaMs !== 0;
-
-  if (entries.length === 0 && !hasResponseChip && !riskChanged) {
-    return <span className="text-xs text-slate-400 dark:text-slate-500">변화 없음</span>;
+function UsualRangeVerdict({ row }: { row: Exclude<UsualRangeRow, { kind: "hidden" }> }) {
+  if (row.kind === "message") {
+    return <span className={deltaMutedTextClassName}>{row.text}</span>;
   }
 
   return (
     <>
-      {entries.map((entry) => (
-        <DeltaChip key={entry.key} label={entry.label} value={entry.value ?? 0} />
-      ))}
-      {hasResponseChip && (
-        <DeltaChip invert label="응답" unit="ms" value={responseTimeDeltaMs} />
-      )}
-      {riskChanged && (
-        <span className="whitespace-nowrap rounded-full bg-amber-50 dark:bg-amber-950 px-2.5 py-0.5 text-xs font-bold text-amber-700 dark:text-amber-300 ring-1 ring-amber-200 dark:ring-amber-900">
-          위험 단계 변화
+      {row.chips.map((chip) => (
+        <span
+          className={`whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-bold ring-1 ${usualRangeChipClassName[chip.tone]}`}
+          key={chip.key}
+        >
+          {chip.text}
         </span>
-      )}
+      ))}
+      {row.rest && <span className={deltaFactTextClassName}>{row.rest}</span>}
     </>
   );
+}
+
+function FactDeltaLine({ parts }: { parts: (string | null)[] }) {
+  const text = parts.filter((part) => part !== null).join(" · ");
+
+  if (!text) {
+    return <span className={deltaMutedTextClassName}>변화 없음</span>;
+  }
+
+  return <span className={deltaFactTextClassName}>{text}</span>;
 }
 
 // 기준점 지정/변경/해제는 "이 검사"에 대한 행동이므로 페이지 헤더의 액션 영역에
@@ -977,16 +946,20 @@ const baselineErrorMessages: Record<
   unavailable: "기준점 비교 요청이 실패했습니다. 잠시 후 다시 시도하세요."
 };
 
+// 변화 카드가 검사와 프로젝트에서 읽는 것만 받는다 — 미리보기 갤러리가 같은 카드를 그린다.
+type DeltaStripCheckRun = Pick<CheckRunDetail, "id" | "status" | "score_result">;
+type DeltaStripProject = Pick<Project, "id" | "baseline_check_run_id">;
+
 // 행동 버튼은 페이지 헤더(HeaderBaselineAction)로 이동했다.
-// 이 행은 기준점의 정체(배지)와 비교 결과(칩)만 보여주는 읽기 전용 영역이다.
+// 이 행은 기준점의 정체(배지)와 기준점과의 차이만 보여주는 읽기 전용 영역이다.
 function BaselineRow({
   baselineComparisonResult,
   checkRun,
   project
 }: {
   baselineComparisonResult: BaselineComparisonResult | null;
-  checkRun: CheckRunDetail;
-  project: Project | null;
+  checkRun: DeltaStripCheckRun;
+  project: DeltaStripProject | null;
 }) {
   if (!project) {
     return <span className="text-xs text-slate-400 dark:text-slate-500">프로젝트 정보를 불러오는 중입니다</span>;
@@ -1044,22 +1017,23 @@ function BaselineRow({
       >
         📌 기준 검사 보기
       </Link>
-      <DeltaChipRow
-        entries={buildScoreDeltaEntries(comparison)}
-        responseTimeDeltaMs={comparison.response_time_delta_ms}
-        riskChanged={false}
+      <FactDeltaLine
+        parts={[
+          buildFactDeltaText(comparison),
+          riskChanged
+            ? `위험 ${riskLabels[comparison.baseline_deployment_risk]} → ${
+                riskLabels[comparison.current_deployment_risk]
+              }`
+            : null
+        ]}
       />
-      {riskChanged && (
-        <span className="whitespace-nowrap rounded-full bg-amber-50 dark:bg-amber-950 px-2.5 py-0.5 text-xs font-bold text-amber-700 dark:text-amber-300 ring-1 ring-amber-200 dark:ring-amber-900">
-          위험 {riskLabels[comparison.baseline_deployment_risk]} →{" "}
-          {riskLabels[comparison.current_deployment_risk]}
-        </span>
-      )}
     </>
   );
 }
 
-function DeltaStripCard({
+// 이 검사가 어떻게 달라졌는지 세 줄로 보여 준다: 평소 대비(판정) · 직전 대비 · 기준점 대비(사실).
+// AI 리포트의 근거 링크(#comparison-card)가 이 카드로 온다.
+export function DeltaStripCard({
   actionError,
   baselineComparisonResult,
   checkRun,
@@ -1068,26 +1042,42 @@ function DeltaStripCard({
 }: {
   actionError: string | null;
   baselineComparisonResult: BaselineComparisonResult | null;
-  checkRun: CheckRunDetail;
+  checkRun: DeltaStripCheckRun;
   comparison: RunComparison | null;
-  project: Project | null;
+  project: DeltaStripProject | null;
 }) {
+  // 판정이 없는 검사(이 규칙 이전에 채점된 검사)는 "평소 대비" 줄 없이 사실 두 줄만 보인다.
+  const usualRangeRow = buildUsualRangeRow(checkRun.score_result?.score_breakdown);
+
   return (
-    <article className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
+    <article
+      className="scroll-mt-24 rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5"
+      id="comparison-card"
+    >
+      {usualRangeRow.kind !== "hidden" && (
+        <div className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+          <span className={deltaRowLabelClassName}>
+            평소 대비
+            <InfoHint text="최근 7회 검사의 중앙값(평소 수준)에서 평소 흔들림(허용 폭)을 벗어난 변화만 회귀·개선으로 판정합니다. 아래 두 줄은 판정이 아닌 단순 차이입니다." />
+          </span>
+          <UsualRangeVerdict row={usualRangeRow} />
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-2">
-        <span className="w-20 shrink-0 text-xs font-semibold text-slate-400 dark:text-slate-500">직전 대비</span>
+        <span className={deltaRowLabelClassName}>직전 대비</span>
         {comparison ? (
-          <DeltaChipRow
-            entries={buildScoreDeltaEntries(comparison)}
-            responseTimeDeltaMs={comparison.response_time_delta_ms}
-            riskChanged={comparison.deployment_risk_changed}
+          <FactDeltaLine
+            parts={[
+              buildFactDeltaText(comparison),
+              comparison.deployment_risk_changed ? "위험 단계 변화" : null
+            ]}
           />
         ) : (
-          <span className="text-xs text-slate-400 dark:text-slate-500">비교 가능한 이전 검사가 없습니다</span>
+          <span className={deltaMutedTextClassName}>비교 가능한 이전 검사가 없습니다</span>
         )}
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-2 border-t border-slate-100 dark:border-slate-800 pt-3">
-        <span className="w-20 shrink-0 text-xs font-semibold text-slate-400 dark:text-slate-500">기준점 대비</span>
+        <span className={deltaRowLabelClassName}>기준점 대비</span>
         <BaselineRow
           baselineComparisonResult={baselineComparisonResult}
           checkRun={checkRun}
@@ -1134,7 +1124,7 @@ export function ScoreCard({ result }: { result: ScoreResult | null }) {
       score: result.seo_basic_quality_score
     },
     {
-      hint: "직전 검사 대비 카테고리 점수 하락 폭으로 계산한 회귀 안정성입니다. 첫 검사는 평가 제외.",
+      hint: regressionStabilityHint(result.score_breakdown),
       key: "regression_stability",
       score: result.regression_stability_score
     }

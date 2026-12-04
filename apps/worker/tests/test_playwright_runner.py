@@ -10,10 +10,20 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 
 class FakeLocator:
-    def __init__(self, *, selector: str, count: int = 1, text: str = "") -> None:
+    def __init__(
+        self,
+        *,
+        selector: str,
+        count: int = 1,
+        text: str = "",
+        renders_after_checks: int = 0,
+    ) -> None:
         self.selector = selector
         self._count = count
         self._text = text
+        # load 이벤트 뒤에 클라이언트에서 그려지는 화면을 흉내 낸다: 처음 N번의
+        # 확인에는 아직 요소도 문구도 없다.
+        self._checks_before_render = renders_after_checks
         self.clicks: list[int] = []
         self.fills: list[tuple[str, int]] = []
 
@@ -23,12 +33,18 @@ class FakeLocator:
     def fill(self, value: str, *, timeout: int) -> None:
         self.fills.append((value, timeout))
 
+    def _is_rendered(self) -> bool:
+        if self._checks_before_render > 0:
+            self._checks_before_render -= 1
+            return False
+        return True
+
     def count(self) -> int:
-        return self._count
+        return self._count if self._is_rendered() else 0
 
     def inner_text(self, *, timeout: int) -> str:
         _ = timeout
-        return self._text
+        return self._text if self._is_rendered() else ""
 
 
 class FakePage:
@@ -196,6 +212,73 @@ def test_assert_url_matches_url_fragment() -> None:
             page,
             make_step(order=2, action="assert_url", value="https://example.com/home"),
         )
+
+
+def test_assert_text_exists_waits_for_text_rendered_after_load() -> None:
+    page = FakePage()
+    page.locators["body"] = FakeLocator(
+        selector="body",
+        text="Welcome to dashboard",
+        renders_after_checks=2,
+    )
+
+    playwright_runner.execute_step(
+        page,
+        make_step(order=1, action="assert_text_exists", value="dashboard"),
+    )
+
+    # 문구가 나타난 확인에서 멈춘다 — 남은 timeout을 끝까지 쓰지 않는다.
+    assert len(page.waits) == 2
+
+
+def test_assert_element_exists_waits_for_element_rendered_after_load() -> None:
+    page = FakePage()
+    page.locators["#late"] = FakeLocator(selector="#late", renders_after_checks=2)
+
+    playwright_runner.execute_step(
+        page,
+        make_step(order=1, action="assert_element_exists", target="#late"),
+    )
+
+    assert len(page.waits) == 2
+
+
+@pytest.mark.parametrize(
+    ("action", "target", "value", "expected_error"),
+    [
+        ("assert_element_exists", "#missing", None, "Expected element was not found."),
+        ("assert_text_exists", None, "never rendered", "Expected text was not found."),
+    ],
+)
+def test_assertion_fails_only_after_waiting_out_the_step_timeout(
+    action: str,
+    target: str | None,
+    value: str | None,
+    expected_error: str,
+) -> None:
+    page = FakePage()
+
+    with pytest.raises(RuntimeError) as raised:
+        playwright_runner.execute_step(
+            page,
+            make_step(order=1, action=action, target=target, value=value, timeout_ms=350),
+        )
+
+    assert str(raised.value) == expected_error
+    assert sum(page.waits) == 350
+
+
+def test_assertion_checks_once_more_after_the_last_wait() -> None:
+    """timeout을 다 쓴 직후에 나타난 요소를 놓치지 않는다."""
+    page = FakePage()
+    page.locators["#late"] = FakeLocator(selector="#late", renders_after_checks=1)
+
+    playwright_runner.execute_step(
+        page,
+        make_step(order=1, action="assert_element_exists", target="#late", timeout_ms=1),
+    )
+
+    assert page.waits == [1]
 
 
 def test_critical_failure_skips_remaining_steps() -> None:

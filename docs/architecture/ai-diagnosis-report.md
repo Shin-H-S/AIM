@@ -46,7 +46,7 @@ Report는 다음 정보를 포함합니다.
 - `score_result`를 authoritative score/risk로 사용합니다.
 - `score_result` 또는 score evidence가 없으면 report를 생성하지 않습니다.
 - risk와 warning statement를 severity 기준으로 정렬해 top issue로 변환합니다.
-- comparison delta를 improved area와 regressed area로 분류합니다.
+- [평소 대비 회귀 판정](regression-judgment.md)이 개선 또는 회귀라고 한 카테고리만 improved area와 regressed area로 옮깁니다. 직전 run 대비 delta는 영역으로 분류하지 않습니다. 판정이 없는 검사(첫 검사, 이 규칙 이전에 채점된 검사)는 두 영역을 비우고 generation warning을 남깁니다.
 - stable report는 top issue 없이 생성할 수 있습니다.
 - warning 또는 risk report에 issue statement가 없으면 score evidence 기반 issue를 생성하고 warning을 남깁니다.
 

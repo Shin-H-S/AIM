@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import {
   AIReportSummaryCard,
   AvailabilityCard,
+  DeltaStripCard,
   LighthouseCard,
   ScoreCard
 } from "@/app/projects/[projectId]/check-runs/[checkRunId]/ResultPageClient";
@@ -12,8 +13,13 @@ import type {
   AIReportDetailResult,
   AIReportSummary,
   AvailabilityResult,
+  BaselineComparisonResult,
   LighthouseResult,
   LighthouseTopAudit,
+  RegressionJudgmentCategory,
+  RunComparison,
+  ScoreBreakdown,
+  ScoreBreakdownReason,
   ScoreResult
 } from "@/lib/api";
 import { MiniDonut, ScoreTrendPanel, type ScoreTrendSeries } from "@/components/charts";
@@ -105,6 +111,255 @@ const scoreResult: ScoreResult = {
   created_at: DEMO_TIMESTAMP,
   updated_at: DEMO_TIMESTAMP
 };
+
+// 평소 대비 판정(breakdown version 2)이 있는 검사. 판정 줄의 세 모습을 보려고 판정과
+// 회귀 안정성 사유만 바꿔 쓴다.
+const JUDGED_CATEGORY_KEYS = [
+  "availability",
+  "functional_stability",
+  "web_performance",
+  "accessibility",
+  "seo_basic_quality"
+];
+
+function withinUsualRange(key: string, score: number): RegressionJudgmentCategory {
+  return {
+    key,
+    status: "within_usual_range",
+    current: score,
+    baseline: score,
+    delta: 0,
+    tolerance: 0,
+    history_count: 28
+  };
+}
+
+function judgedScoreResult({
+  judgments,
+  regressionReasons,
+  regressionStabilityScore,
+  webPerformanceScore
+}: {
+  judgments: RegressionJudgmentCategory[];
+  regressionReasons: ScoreBreakdownReason[];
+  regressionStabilityScore: number | null;
+  webPerformanceScore: number;
+}): ScoreResult {
+  const breakdown: ScoreBreakdown = {
+    version: 2,
+    categories: [
+      { key: "availability", weight: 25, score: 100, reasons: [{ code: "all_checks_passed" }] },
+      {
+        key: "functional_stability",
+        weight: 30,
+        score: 100,
+        reasons: [{ code: "scenario_runs_scored", failed: 0, with_failed_steps: 0, clean: 2 }]
+      },
+      {
+        key: "web_performance",
+        weight: 20,
+        score: webPerformanceScore,
+        reasons: [{ code: "lighthouse_score" }]
+      },
+      { key: "accessibility", weight: 10, score: 100, reasons: [{ code: "lighthouse_score" }] },
+      {
+        key: "seo_basic_quality",
+        weight: 5,
+        score: 96,
+        reasons: [{ code: "average_of_seo_and_best_practices", seo: 100, best_practices: 92 }]
+      },
+      {
+        key: "regression_stability",
+        weight: 10,
+        score: regressionStabilityScore,
+        reasons: regressionReasons
+      }
+    ],
+    gate: null,
+    overall: { score: 95, evaluated_weight: 100, grade_before_gate: "A" },
+    regression: { rule: "usual-range-v1", categories: judgments }
+  };
+
+  return {
+    availability_score: 100,
+    functional_stability_score: 100,
+    web_performance_score: webPerformanceScore,
+    accessibility_score: 100,
+    seo_basic_quality_score: 96,
+    regression_stability_score: regressionStabilityScore,
+    overall_score: 95,
+    evaluated_weight: regressionStabilityScore === null ? 90 : 100,
+    grade: "A",
+    deployment_risk: "STABLE",
+    gate_reason: null,
+    score_breakdown: breakdown,
+    scoring_version: "2026-12-04.usual-range-v1",
+    created_at: DEMO_TIMESTAMP,
+    updated_at: DEMO_TIMESTAMP
+  };
+}
+
+const usualScores: Record<string, number> = {
+  availability: 100,
+  functional_stability: 100,
+  web_performance: 93,
+  accessibility: 100,
+  seo_basic_quality: 96
+};
+
+const allWithinUsualRange = JUDGED_CATEGORY_KEYS.map((key) =>
+  withinUsualRange(key, usualScores[key])
+);
+
+const regressedScoreResult = judgedScoreResult({
+  judgments: allWithinUsualRange.map((judgment) =>
+    judgment.key === "web_performance"
+      ? { ...judgment, status: "regressed", current: 84, baseline: 93, delta: -9, tolerance: 6 }
+      : judgment
+  ),
+  regressionReasons: [
+    {
+      code: "usual_range_regression",
+      category: "web_performance",
+      drop: 9,
+      baseline: 93,
+      tolerance: 6,
+      points: -18
+    }
+  ],
+  regressionStabilityScore: 82,
+  webPerformanceScore: 84
+});
+
+const improvedScoreResult = judgedScoreResult({
+  judgments: allWithinUsualRange.map((judgment) =>
+    judgment.key === "web_performance"
+      ? { ...judgment, status: "improved", current: 93, baseline: 80, delta: 13, tolerance: 5.6 }
+      : judgment
+  ),
+  regressionReasons: [{ code: "no_usual_range_regressions", compared: 5 }],
+  regressionStabilityScore: 100,
+  webPerformanceScore: 93
+});
+
+const withinUsualRangeScoreResult = judgedScoreResult({
+  judgments: allWithinUsualRange.map((judgment) =>
+    judgment.key === "web_performance"
+      ? { ...judgment, current: 89, baseline: 93, delta: -4, tolerance: 6 }
+      : judgment
+  ),
+  regressionReasons: [{ code: "no_usual_range_regressions", compared: 5 }],
+  regressionStabilityScore: 100,
+  webPerformanceScore: 89
+});
+
+const firstRunScoreResult = judgedScoreResult({
+  judgments: [],
+  regressionReasons: [{ code: "no_previous_run" }],
+  regressionStabilityScore: null,
+  webPerformanceScore: 93
+});
+
+function previousRunComparison(overrides: Partial<RunComparison> = {}): RunComparison {
+  return {
+    comparison_type: "previous_run",
+    baseline_check_run_id: "demo-previous-run",
+    overall_score_delta: 0,
+    availability_score_delta: 0,
+    performance_score_delta: 0,
+    web_performance_score_delta: 0,
+    accessibility_score_delta: 0,
+    seo_basic_quality_score_delta: 0,
+    response_time_delta_ms: 0,
+    deployment_risk_changed: false,
+    summary: "",
+    created_at: DEMO_TIMESTAMP,
+    updated_at: DEMO_TIMESTAMP,
+    ...overrides
+  };
+}
+
+const pinnedBaselineComparison: BaselineComparisonResult = {
+  state: "success",
+  comparison: {
+    comparison_type: "pinned_baseline",
+    check_run_id: "demo-check-run",
+    baseline_check_run_id: "demo-baseline-run",
+    baseline_deployment_risk: "WARNING",
+    current_deployment_risk: "STABLE",
+    deployment_risk_changed: true,
+    overall_score_delta: -1,
+    availability_score_delta: 0,
+    performance_score_delta: -4,
+    web_performance_score_delta: -4,
+    accessibility_score_delta: 0,
+    seo_basic_quality_score_delta: 0,
+    response_time_delta_ms: null,
+    summary: ""
+  }
+};
+
+// 변화 카드의 상태별 예시. 색은 "평소 대비" 줄에만 나와야 한다.
+const deltaStripExamples: {
+  title: string;
+  scoreResult: ScoreResult;
+  comparison: RunComparison | null;
+  baselineCheckRunId: string | null;
+}[] = [
+  {
+    title: "회귀 판정 — 평소 흔들림을 벗어난 하락",
+    scoreResult: regressedScoreResult,
+    comparison: previousRunComparison({
+      overall_score_delta: -2,
+      performance_score_delta: -5,
+      web_performance_score_delta: -5,
+      response_time_delta_ms: 12
+    }),
+    baselineCheckRunId: "demo-baseline-run"
+  },
+  {
+    title: "전부 평소 범위 — 무배포 정기 검사의 흔한 모습",
+    scoreResult: withinUsualRangeScoreResult,
+    comparison: previousRunComparison({
+      overall_score_delta: -1,
+      performance_score_delta: -4,
+      web_performance_score_delta: -4,
+      response_time_delta_ms: -8
+    }),
+    baselineCheckRunId: null
+  },
+  {
+    title: "개선 판정 + 위험 단계 변화",
+    scoreResult: improvedScoreResult,
+    comparison: previousRunComparison({
+      overall_score_delta: 3,
+      performance_score_delta: 13,
+      web_performance_score_delta: 13,
+      deployment_risk_changed: true
+    }),
+    baselineCheckRunId: null
+  },
+  {
+    title: "첫 검사 — 비교할 이력 없음",
+    scoreResult: firstRunScoreResult,
+    comparison: null,
+    baselineCheckRunId: null
+  },
+  {
+    title: "과거 검사(판정 없음) — 평소 대비 줄 없이 사실만",
+    scoreResult,
+    comparison: previousRunComparison({
+      overall_score_delta: -52,
+      performance_score_delta: -90,
+      web_performance_score_delta: -90,
+      accessibility_score_delta: -100,
+      seo_basic_quality_score_delta: -96,
+      response_time_delta_ms: 365,
+      deployment_risk_changed: true
+    }),
+    baselineCheckRunId: null
+  }
+];
 
 const availabilityResult: AvailabilityResult = {
   service_url: "https://example.com/",
@@ -203,18 +458,43 @@ const aiReportDetail: AIReportDetail = {
         recommended_next_action:
           "서버 처리 시간(TTFB)과 DB 쿼리를 먼저 점검하고, CDN·응답 캐시 적용을 검토하세요.",
         unknown_reason: null
+      },
+      {
+        id: "usual-range-regression",
+        priority: 3,
+        title: "웹 성능 점수가 평소 수준보다 낮습니다",
+        statement_type: "confirmed_observation",
+        severity: "warning",
+        category: "regression",
+        summary: "웹 성능 점수가 평소 수준(93점)보다 9점 낮습니다 — 평소 흔들림(±6점) 밖입니다.",
+        evidence_ids: ["regression-judgment"],
+        expected_user_impact: "최신 검사가 평소 수준보다 나빠져 검토가 필요합니다.",
+        recommended_next_action: "이번 검사를 평소 수준과 비교해 회귀를 수용할지 판단하세요.",
+        unknown_reason: null
       }
     ],
     improved_areas: [],
     regressed_areas: [
+      // 평소 대비 판정에서 나온 변화 — 견준 값은 "평소"(최근 7회 중앙값)다.
+      {
+        id: "web_performance_score-regressed",
+        category: "regression",
+        summary: "웹 성능 점수가 평소 수준(93점)보다 9점 낮습니다 — 평소 흔들림(±6점) 밖입니다.",
+        evidence_ids: ["regression-judgment"],
+        metric_name: "web_performance_score",
+        previous_value: 93,
+        current_value: 84,
+        delta: -9
+      },
+      // 이 규칙 이전에 쓰인 리포트의 변화 — 견준 값은 "이전"(직전 검사)이다.
       {
         id: "response_time_ms-regressed",
         category: "regression",
         summary: "응답 시간이 기준 대비 365ms 느려졌습니다.",
         evidence_ids: ["run-comparison"],
         metric_name: "response_time_ms",
-        previous_value: null,
-        current_value: null,
+        previous_value: 1000,
+        current_value: 1365,
         delta: 365
       }
     ],
@@ -319,6 +599,35 @@ export function ResultPreviewGallery() {
         </section>
 
         <ScoreCard result={scoreResult} />
+
+        <section className="flex flex-col gap-3">
+          <p className="text-sm font-semibold uppercase tracking-[0.24em] text-cyan-700">
+            변화 카드 — 평소 대비 판정
+          </p>
+          {deltaStripExamples.map((example) => (
+            <div className="flex flex-col gap-1.5" key={example.title}>
+              <p className="text-xs font-semibold text-slate-500">{example.title}</p>
+              <DeltaStripCard
+                actionError={null}
+                baselineComparisonResult={
+                  example.baselineCheckRunId ? pinnedBaselineComparison : null
+                }
+                checkRun={{
+                  id: "demo-check-run",
+                  status: "COMPLETED",
+                  score_result: example.scoreResult
+                }}
+                comparison={example.comparison}
+                project={{
+                  id: "demo-project",
+                  baseline_check_run_id: example.baselineCheckRunId
+                }}
+              />
+            </div>
+          ))}
+        </section>
+
+        <ScoreCard result={regressedScoreResult} />
 
         <LighthouseCard result={lighthouseResult} />
 

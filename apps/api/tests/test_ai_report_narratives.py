@@ -15,8 +15,10 @@ from aim_api.schemas.ai_diagnosis import (
 )
 from aim_api.schemas.check_run import CheckRunRead
 from aim_api.services import ai_report_narratives
+from aim_api.services.ai_diagnosis_inputs import REGRESSION_JUDGMENT_EVIDENCE_ID
 from aim_api.services.ai_report_narratives import (
     DETERMINISTIC_GENERATOR,
+    NARRATIVE_SYSTEM_PROMPT,
     NARRATIVE_TEXT_MAX_LENGTH,
     AIReportIssueNarrative,
     AIReportNarrative,
@@ -283,3 +285,21 @@ def test_build_anthropic_narrative_generator_uses_configured_model() -> None:
     assert generator is not None
     assert generator.generator_name == "claude-opus-4-8"
     assert generator.max_tokens == 4096
+
+
+def test_narrative_prompt_reserves_regression_verdicts_for_the_stored_judgment() -> None:
+    # LLM이 받는 payload에는 "평소 대비 판정"(판정)과 직전 검사와의 차이(사실)가 함께 들어 있다.
+    # 무엇이 회귀·개선을 정하는지 프롬프트가 말하지 않으면 서술이 평소 범위의 하락을 회귀라고
+    # 부를 수 있다 — 결정론 리포트가 내린 판정과 어긋나는 요약이 된다(ADR 0003).
+    lines = NARRATIVE_SYSTEM_PROMPT.splitlines()
+    rules = [line for line in lines if REGRESSION_JUDGMENT_EVIDENCE_ID in line]
+
+    assert len(rules) == 1
+    rule = rules[0]
+    assert lines.index(rule) > lines.index("Hard rules:")
+    # 판정의 출처: 판정 근거 항목과 리포트의 개선/회귀 영역.
+    assert "regressed_areas" in rule
+    assert "improved_areas" in rule
+    # 판정이 아닌 것: 직전 검사와의 차이.
+    assert '"run-comparison"' in rule
+    assert "comparison_result" in rule

@@ -60,7 +60,25 @@ can_write() {
   in_image sh -c 'for path in "$@"; do test -w "$path" || { echo "쓸 수 없음: $path"; exit 1; }; done' sh "$@"
 }
 
-api_imports_app() { in_image python -c 'import aim_api.main'; }
+# 컨테이너의 실행 명령은 `uvicorn aim_api.main:app`이다. 서버를 실제로 띄우려면 DB가
+# 필요하므로, 명령이 있고 앱 모듈을 불러올 수 있는지까지만 본다.
+api_starts() {
+  in_image uvicorn --version && in_image python -c 'import aim_api.main'
+}
+
+# 워커·beat의 실행 명령은 `celery -A aim_worker.celery_app.celery_app ...`이다. 브로커
+# 없이 확인할 수 있는 데까지 — 명령이 있고, 앱이 태스크 모듈을 불러와 등록하는지 — 본다.
+worker_loads_tasks() {
+  in_image celery --version && in_image python -c '
+from aim_worker.celery_app import celery_app
+
+celery_app.loader.import_default_modules()
+names = sorted(name for name in celery_app.tasks if name.startswith("aim_worker."))
+print(len(names), "tasks:", ", ".join(names))
+if not names:
+    raise SystemExit("no aim_worker tasks registered")
+'
+}
 
 # migrate 서비스가 실행하는 것과 같은 설정 경로로 마이그레이션 스크립트를 읽는다.
 api_finds_migration_head() {
@@ -83,12 +101,13 @@ check "실행 계정이 볼륨 소유자(aim 999:999)와 같다" runs_as_volume_
 case "$KIND" in
   api)
     check "아티팩트 디렉토리에 쓸 수 있다" can_write /data/aim/artifacts
-    check "앱 모듈을 불러온다" api_imports_app
+    check "uvicorn이 있고 앱 모듈을 불러온다" api_starts
     check "마이그레이션 head를 찾는다" api_finds_migration_head
     ;;
   worker)
     # /app: beat가 작업 디렉토리에 celerybeat-schedule 파일을 쓴다.
     check "아티팩트 디렉토리와 작업 디렉토리에 쓸 수 있다" can_write /data/aim/artifacts /app
+    check "celery가 있고 태스크를 불러온다" worker_loads_tasks
     check "시나리오 브라우저와 Lighthouse가 실제로 돈다" worker_runs_browsers
     ;;
   *)

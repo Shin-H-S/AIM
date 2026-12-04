@@ -12,8 +12,10 @@ import { E2E_DATABASE_URL_PG } from "../playwright.config";
  * 테스트 더블은 단 하나, 도메인 소유권 인증이다. 실제 인증은 대상 사이트에
  * meta 태그를 심어야 통과하는데 E2E가 example.com을 수정할 수는 없다. DB에서
  * verified_at을 직접 마킹한다 — 이 단계의 실검증은 lab 실험대 도그푸딩이
- * 담당한다. 이메일 인증은 더블이 필요 없다: SMTP 미설정 환경은 가입 즉시
- * 인증 완료가 서비스의 실제 동작이다.
+ * 담당한다. 'Meta 태그 확인' 버튼의 성공 뒤 화면을 보는 단계에서는 같은 더블을
+ * 한 걸음 늘려, 그 요청에 DB가 아는 인증 상태를 그대로 돌려준다. 이메일 인증은
+ * 더블이 필요 없다: SMTP 미설정 환경은 가입 즉시 인증 완료가 서비스의 실제
+ * 동작이다.
  *
  * 검사는 QUEUED 표시까지만 본다. 완주에는 워커·Lighthouse·대상 사이트가
  * 필요해 E2E가 취약해지고, 이 스위트가 지키려는 것은 스캔 파이프라인이 아니라
@@ -47,6 +49,18 @@ async function logIn(page: Page): Promise<void> {
   await page.locator("#password").fill(password);
   await page.getByRole("button", { name: "로그인" }).click();
   await page.waitForURL("**/dashboard");
+}
+
+/** 대시보드에서 프로젝트 설정으로 들어가고, 주소에서 읽은 프로젝트 id를 돌려준다. */
+async function openProjectSettings(page: Page): Promise<string> {
+  const card = page.locator("article").filter({ hasText: projectName }).first();
+  await card.getByRole("link", { name: "설정" }).click();
+  await page.waitForURL(/\/projects\/[0-9a-f-]+\/settings/);
+  const match = /\/projects\/([0-9a-f-]+)\/settings/.exec(page.url());
+  if (!match) {
+    throw new Error(`could not read the project id from ${page.url()}`);
+  }
+  return match[1];
 }
 
 test.describe.serial("핵심 플로우", () => {
@@ -132,6 +146,72 @@ test.describe.serial("핵심 플로우", () => {
     await expect(
       page.getByRole("link", { name: new RegExp(`${projectName}.*인증 대기`) })
     ).toBeVisible();
+  });
+
+  test("새 호스트를 다시 인증하면 초기화 안내가 사라진다", async ({ page }) => {
+    // 앞 단계가 호스트를 옮겨 인증이 풀려 있다. 인증된 프로젝트에서 다시 출발한다.
+    await markProjectVerified(projectName);
+    await logIn(page);
+    await openProjectSettings(page);
+    await expect(page.getByText("인증됨", { exact: true })).toBeVisible();
+
+    await page.locator("#service_url").fill("https://example.net");
+    await page.getByRole("button", { name: "프로젝트 저장" }).click();
+    const resetNotice = page
+      .getByRole("status")
+      .filter({ hasText: /도메인 인증이 초기화되었습니다/ });
+    await expect(resetNotice).toBeVisible();
+    await expect(page.getByText("미인증", { exact: true })).toBeVisible();
+
+    // 재인증이 실제로 통과하려면 대상 사이트에 meta 태그가 있어야 한다(파일 머리말의
+    // 테스트 더블). DB에 인증을 마킹하고, 'Meta 태그 확인' 요청에는 서버가 지금 알고
+    // 있는 인증 상태를 그대로 돌려준다 — 화면이 성공 응답을 받은 뒤의 동작만 본다.
+    await markProjectVerified(projectName);
+    await page.route("**/projects/*/verify", async (route) => {
+      if (route.request().method() !== "POST") {
+        await route.fallback();
+        return;
+      }
+      const verification = await page.request.get(
+        route.request().url().replace(/\/verify$/, "/verification")
+      );
+      await route.fulfill({ status: 200, json: await verification.json() });
+    });
+    await page.getByRole("button", { name: "Meta 태그 확인" }).click();
+
+    await expect(page.getByText("인증됨", { exact: true })).toBeVisible();
+    // 인증이 끝났는데 "초기화되었습니다 … 검사는 실행되지 않습니다"가 남아 있으면
+    // 화면이 서로 다른 말을 한다.
+    await expect(resetNotice).toHaveCount(0);
+  });
+
+  test("알림 설정 저장은 다른 탭에서 바꾼 서비스 URL과 도메인 인증을 되돌리지 않는다", async ({
+    page
+  }) => {
+    await logIn(page);
+    const projectId = await openProjectSettings(page);
+
+    // 이 탭은 알림 화면을 열어 둔다. 화면이 불러온 서비스 URL은 지금 값(example.net)이다.
+    await page.goto(`/projects/${projectId}/alerts`);
+    await expect(page.getByText("https://example.net/")).toBeVisible();
+
+    // 그 사이 다른 탭에서 서비스 URL의 호스트를 옮기고 새 호스트를 인증한다.
+    const otherTab = await page.context().newPage();
+    await otherTab.goto(`/projects/${projectId}/settings`);
+    await expect(otherTab.locator("#service_url")).toHaveValue("https://example.net/");
+    await otherTab.locator("#service_url").fill("https://example.org");
+    await otherTab.getByRole("button", { name: "프로젝트 저장" }).click();
+    await expect(otherTab.getByText("미인증", { exact: true })).toBeVisible();
+    await markProjectVerified(projectName);
+    await otherTab.close();
+
+    // 열어 둔 알림 화면에서 저장한다 — 알림 설정만 바뀌어야 한다.
+    await page.getByRole("button", { name: "알림 설정 저장" }).click();
+    await expect(page.getByText(/알림 채널 설정을 저장했습니다/)).toBeVisible();
+
+    await page.goto(`/projects/${projectId}/settings`);
+    await expect(page.locator("#service_url")).toHaveValue("https://example.org/");
+    await expect(page.getByText("인증됨", { exact: true })).toBeVisible();
   });
 
   test("로그아웃하면 대시보드가 로그인으로 안내한다", async ({ page }) => {

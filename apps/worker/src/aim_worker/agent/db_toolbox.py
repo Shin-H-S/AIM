@@ -380,6 +380,19 @@ class DbToolbox:
 
         if self._project.owner_id is None:
             return conservative
+        # 도메인 인증이 풀린 프로젝트에는 재검사를 만들지 않는다 — 서비스 URL의
+        # 호스트를 옮긴 직후가 그렇다. 워커가 그 검사를 대상에 접속하지 않고
+        # 취소하므로 점수는 오지 않고, 만들어 두면 시나리오 실행만 돌면서
+        # timeout까지 워커 슬롯을 잡는다. 조사가 시작된 뒤 인증이 풀렸을 수도
+        # 있으니 지금 값을 다시 읽는다.
+        self._session.refresh(self._project)
+        if not self._project.is_verified:
+            logger.warning(
+                "Agent recheck skipped because the project domain is not verified; "
+                "treating as reproduced.",
+                extra={"check_run_id": str(self._check_run.id)},
+            )
+            return conservative
         recheck_run = CheckRun(
             project_id=self._project.id,
             requested_by_id=self._project.owner_id,

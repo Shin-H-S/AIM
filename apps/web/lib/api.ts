@@ -1468,7 +1468,8 @@ export async function updateProject({
   apiBaseUrl
 }: {
   projectId: string;
-  payload: ProjectPayload;
+  // PATCH는 보낸 필드만 바꾼다. 화면은 자기가 편집한 필드만 보낸다.
+  payload: Partial<ProjectPayload>;
   fetcher?: typeof fetch;
   apiBaseUrl?: string;
 }): Promise<ProjectMutationResult> {

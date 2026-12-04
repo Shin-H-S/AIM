@@ -300,6 +300,14 @@ export function ProjectFormPageClient({
     setVerification(result.verification);
     setVerificationState("success");
     setVerifyActionState("success");
+    if (result.verification.is_verified) {
+      // 다시 인증됐으면 "인증이 초기화되었습니다 … 검사는 실행되지 않습니다" 안내는
+      // 더 이상 사실이 아니다. 다른 저장 결과 메시지는 건드리지 않는다.
+      setSubmitState((current) => (current === "verification-reset" ? "idle" : current));
+      setSubmitMessage((current) =>
+        current === VERIFICATION_RESET_MESSAGE ? null : current
+      );
+    }
     setProject((currentProject) =>
       currentProject
         ? {

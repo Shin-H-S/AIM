@@ -1,5 +1,30 @@
 import { describe, expect, it } from "vitest";
-import { formatDuration, formatRelativeTime } from "./format";
+import { formatDuration, formatRelativeTime, formatTolerance } from "./format";
+
+describe("formatTolerance", () => {
+  it("shows whole tolerances without a decimal", () => {
+    expect(formatTolerance(0)).toBe("0");
+    expect(formatTolerance(6)).toBe("6");
+    expect(formatTolerance(30)).toBe("30");
+  });
+
+  it("keeps one decimal place", () => {
+    expect(formatTolerance(5.6)).toBe("5.6");
+    expect(formatTolerance(12.3)).toBe("12.3");
+  });
+
+  it("truncates instead of rounding up", () => {
+    // 4.88을 넘는 5점 하락이 회귀다 — "±4.9"나 "±5"로 올려 보이면 판정과 모순된다.
+    expect(formatTolerance(4.88)).toBe("4.8");
+    expect(formatTolerance(4.99)).toBe("4.9");
+  });
+
+  it("is not thrown off by floating-point representation", () => {
+    // 4.6 * 10 === 45.99999999999999 — 그대로 버리면 "4.5"가 된다.
+    expect(formatTolerance(4.6)).toBe("4.6");
+    expect(formatTolerance(17.77)).toBe("17.7");
+  });
+});
 
 describe("formatDuration", () => {
   it("formats sub-minute durations in seconds", () => {

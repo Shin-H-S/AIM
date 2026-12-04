@@ -13,6 +13,18 @@ export function formatMilliseconds(value: number | null): string {
   return value === null ? "알 수 없음" : `${value}ms`;
 }
 
+// 회귀 판정의 허용폭을 소수 첫째 자리까지 "버림"해 보여 준다. 하락폭은 정수라 버림한 값과
+// 비교해도 판정이 뒤집히지 않지만, 반올림하면 "5점 하락, 허용 ±5점"처럼 판정과 모순돼 보인다.
+// 서버가 소수 둘째 자리까지 저장하므로 100배한 정수에서 자른다 — 10배로 바로 자르면
+// 4.6 * 10 = 45.99999999999999 같은 부동소수 오차에 걸린다.
+export function formatTolerance(tolerance: number): string {
+  const tenths = Math.floor(Math.round(tolerance * 100) / 10);
+  const whole = Math.floor(tenths / 10);
+  const fraction = tenths % 10;
+
+  return fraction === 0 ? `${whole}` : `${whole}.${fraction}`;
+}
+
 // Detail/polling screens show seconds so consecutive refreshes are distinguishable.
 export function formatDetailDateTime(value: string | null): string {
   if (!value) {

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ScoreBreakdown } from "./api";
 import {
   buildBreakdownSummary,
+  regressionStabilityHint,
   scoreCategoryLabel,
   scoreGateLabel,
   scoreReasonText
@@ -70,6 +71,106 @@ describe("scoreReasonText", () => {
 
   it("falls back to the raw code for unknown reasons", () => {
     expect(scoreReasonText({ code: "mystery" })).toBe("mystery");
+  });
+
+  it("describes a run with no usual-range regression", () => {
+    expect(scoreReasonText({ code: "no_usual_range_regressions", compared: 5 })).toBe(
+      "평소 수준(최근 7회 중앙값)에서 평소 흔들림을 벗어난 하락 없음 (5개 비교)"
+    );
+  });
+
+  it("describes a usual-range regression with its baseline, tolerance and penalty", () => {
+    expect(
+      scoreReasonText({
+        code: "usual_range_regression",
+        category: "web_performance",
+        drop: 9,
+        baseline: 93,
+        tolerance: 6,
+        points: -18
+      })
+    ).toBe("웹 성능이 평소 93점보다 9점 낮아(허용 ±6점) −18점");
+  });
+
+  it("does not round the tolerance up to the flagged drop", () => {
+    expect(
+      scoreReasonText({
+        code: "usual_range_regression",
+        category: "web_performance",
+        drop: 5,
+        baseline: 93,
+        tolerance: 4.88,
+        points: -10
+      })
+    ).toBe("웹 성능이 평소 93점보다 5점 낮아(허용 ±4.8점) −10점");
+  });
+
+  it("picks the subject particle by the label's final consonant", () => {
+    expect(
+      scoreReasonText({
+        code: "usual_range_regression",
+        category: "seo_basic_quality",
+        drop: 4,
+        baseline: 96,
+        tolerance: 0,
+        points: -8
+      })
+    ).toBe("SEO/기본 품질이 평소 96점보다 4점 낮아(허용 ±0점) −8점");
+    // 라벨을 모르는 카테고리는 key를 그대로 쓰고 조사를 양쪽으로 적는다.
+    expect(
+      scoreReasonText({
+        code: "usual_range_regression",
+        category: "future_category",
+        drop: 4,
+        baseline: 96,
+        tolerance: 0,
+        points: -8
+      })
+    ).toBe("future_category이(가) 평소 96점보다 4점 낮아(허용 ±0점) −8점");
+  });
+
+  it("keeps the previous-run wording for runs scored before the usual-range rule", () => {
+    expect(scoreReasonText({ code: "no_regressions", compared: 4 })).toBe(
+      "직전 검사 대비 하락한 카테고리 없음 (4개 비교)"
+    );
+    expect(
+      scoreReasonText({
+        code: "category_regressions",
+        points: -30,
+        total_drop: 15,
+        regressed: [
+          { category: "web_performance", drop: 10 },
+          { category: "accessibility", drop: 5 }
+        ]
+      })
+    ).toBe("직전 검사 대비 카테고리 점수가 총 15점 하락해 -30점");
+  });
+
+  it("words the no-comparable-categories reason so it is true under both rules", () => {
+    expect(scoreReasonText({ code: "no_comparable_categories" })).toBe(
+      "이전 검사와 비교 가능한 카테고리가 없어 평가 제외"
+    );
+  });
+});
+
+describe("regressionStabilityHint", () => {
+  it("explains the usual-range rule when the run carries a judgment", () => {
+    expect(
+      regressionStabilityHint(
+        breakdownFixture({ version: 2, regression: { rule: "usual-range-v1", categories: [] } })
+      )
+    ).toBe(
+      "평소 수준(최근 7회 중앙값)에서 평소 흔들림을 벗어난 하락 폭으로 계산한 회귀 안정성입니다. 첫 검사는 평가 제외."
+    );
+  });
+
+  it("keeps the previous-run explanation for runs scored before the rule", () => {
+    const legacyHint =
+      "직전 검사 대비 카테고리 점수 하락 폭으로 계산한 회귀 안정성입니다. 첫 검사는 평가 제외.";
+
+    expect(regressionStabilityHint(breakdownFixture())).toBe(legacyHint);
+    expect(regressionStabilityHint(null)).toBe(legacyHint);
+    expect(regressionStabilityHint(undefined)).toBe(legacyHint);
   });
 });
 

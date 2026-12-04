@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -10,7 +11,6 @@ from aim_api.models.scanner_result import (
     Artifact,
     AvailabilityResult,
     LighthouseResult,
-    RunComparison,
     ScoreResult,
     SslResult,
 )
@@ -47,6 +47,13 @@ from aim_api.services import run_comparisons as run_comparison_service
 from aim_api.services import scanner_results as scanner_result_service
 from aim_api.services import scenarios as scenario_service
 from aim_api.services import score_results as score_result_service
+from aim_api.services.regression_judgments import (
+    REGRESSION_RULE,
+    CategoryJudgment,
+    RegressionStatus,
+    describe_judgment,
+    read_regression_judgments,
+)
 
 
 def build_ai_diagnosis_input(session: Session, *, check_run_id: UUID) -> AIDiagnosisInput:
@@ -139,7 +146,6 @@ def build_ai_diagnosis_input(session: Session, *, check_run_id: UUID) -> AIDiagn
         ssl_result=ssl_result,
         lighthouse_result=lighthouse_result,
         score_result=score_result,
-        comparison_result=comparison_result,
         scenario_evidence=scenario_evidence,
     )
 
@@ -302,6 +308,14 @@ def build_evidence_items(
             )
         )
 
+    regression_judgments = (
+        read_regression_judgments(score_result.score_breakdown)
+        if score_result is not None
+        else None
+    )
+    if regression_judgments:
+        evidence_items.append(build_regression_judgment_evidence(regression_judgments))
+
     for scenario in scenario_evidence:
         scenario_run = scenario.scenario_run
         evidence_items.append(
@@ -393,7 +407,6 @@ def build_statements(
     ssl_result: SslResult | None,
     lighthouse_result: LighthouseResult | None,
     score_result: ScoreResult | None,
-    comparison_result: RunComparison | None,
     scenario_evidence: list[AIDiagnosisScenarioEvidence],
 ) -> list[AIDiagnosisStatement]:
     statements: list[AIDiagnosisStatement] = []
@@ -499,19 +512,28 @@ def build_statements(
     ):
         statements.append(build_lighthouse_opportunity_statement(lighthouse_result))
 
-    if (
-        comparison_result is not None
-        and comparison_result.overall_score_delta is not None
-        and comparison_result.overall_score_delta < 0
-    ):
+    # 회귀 경고는 직전 검사 대비 하락이 아니라 점수 계산 때 저장한 "평소 대비" 판정에서만 나온다
+    # (docs/decisions/0003-noise-aware-regression-judgment.md). 측정 노이즈로 직전보다 몇 점
+    # 낮은 검사는 경고하지 않고, 떨어진 상태가 이어지는 검사는 계속 경고한다.
+    regressed_judgments = [
+        judgment
+        for judgment in (
+            read_regression_judgments(score_result.score_breakdown)
+            if score_result is not None
+            else None
+        )
+        or []
+        if judgment.status == RegressionStatus.REGRESSED
+    ]
+    if regressed_judgments:
         statements.append(
             AIDiagnosisStatement(
-                id="comparison-overall-score-regression",
+                id="usual-range-regression",
                 statement_type=AIDiagnosisStatementType.CONFIRMED_OBSERVATION,
                 severity=AIDiagnosisSeverity.WARNING,
                 category="regression",
-                summary=comparison_result.summary,
-                evidence_ids=["run-comparison"],
+                summary=" ".join(describe_judgment(judgment) for judgment in regressed_judgments),
+                evidence_ids=[REGRESSION_JUDGMENT_EVIDENCE_ID],
             )
         )
 
@@ -598,6 +620,46 @@ def build_statements(
         )
 
     return statements
+
+
+REGRESSION_JUDGMENT_EVIDENCE_ID = "regression-judgment"
+
+
+def build_regression_judgment_evidence(
+    judgments: Sequence[CategoryJudgment],
+) -> AIDiagnosisEvidenceItem:
+    """저장된 평소 대비 판정을 근거 항목 하나로 옮긴다 — details는 평면 값만 담을 수 있다."""
+    regressed_count = sum(
+        1 for judgment in judgments if judgment.status == RegressionStatus.REGRESSED
+    )
+    improved_count = sum(
+        1 for judgment in judgments if judgment.status == RegressionStatus.IMPROVED
+    )
+    details: dict[str, str | int | float | bool | None] = {
+        "rule": REGRESSION_RULE,
+        "judged_count": len(judgments),
+        "regressed_count": regressed_count,
+        "improved_count": improved_count,
+    }
+    for judgment in judgments:
+        details[f"{judgment.key}_status"] = judgment.status.value
+        details[f"{judgment.key}_current"] = judgment.current
+        details[f"{judgment.key}_baseline"] = judgment.baseline
+        details[f"{judgment.key}_delta"] = judgment.delta
+        details[f"{judgment.key}_tolerance"] = judgment.tolerance
+        details[f"{judgment.key}_history_count"] = judgment.history_count
+
+    return AIDiagnosisEvidenceItem(
+        id=REGRESSION_JUDGMENT_EVIDENCE_ID,
+        kind=AIDiagnosisEvidenceKind.REGRESSION_JUDGMENT,
+        summary=(
+            "Usual-range regression judgment: "
+            f"{regressed_count} regressed, {improved_count} improved, "
+            f"{len(judgments) - regressed_count - improved_count} within the usual range "
+            f"(of {len(judgments)} judged categories)."
+        ),
+        details=details,
+    )
 
 
 def build_lighthouse_audit_evidence(audit: LighthouseAuditRead) -> AIDiagnosisEvidenceItem:

@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -414,3 +415,237 @@ def test_lighthouse_opportunity_statement_skipped_when_scores_meet_threshold(
     assert "lighthouse-audit-unused-css-rules" in [
         item.id for item in diagnosis_input.evidence_items
     ]
+
+
+def judgment_entry(
+    key: str,
+    status: str,
+    *,
+    current: int,
+    baseline: int,
+    tolerance: float = 0.0,
+) -> dict[str, Any]:
+    return {
+        "key": key,
+        "status": status,
+        "current": current,
+        "baseline": baseline,
+        "delta": current - baseline,
+        "tolerance": tolerance,
+        "history_count": 28,
+    }
+
+
+def usual_range_breakdown(*entries: dict[str, Any]) -> dict[str, Any]:
+    return {"version": 2, "regression": {"rule": "usual-range-v1", "categories": list(entries)}}
+
+
+def record_stable_score(
+    session: Session,
+    *,
+    check_run: CheckRun,
+    score_breakdown: dict[str, Any] | None,
+) -> None:
+    session.add(
+        ScoreResult(
+            check_run_id=check_run.id,
+            availability_score=100,
+            functional_stability_score=None,
+            web_performance_score=84,
+            accessibility_score=100,
+            seo_basic_quality_score=96,
+            regression_stability_score=82,
+            overall_score=94,
+            evaluated_weight=70,
+            grade="A",
+            deployment_risk="STABLE",
+            gate_reason=None,
+            scoring_version="2026-12-04.usual-range-v1",
+            score_breakdown=score_breakdown,
+        )
+    )
+    session.commit()
+
+
+def record_previous_run_comparison(
+    session: Session,
+    *,
+    check_run: CheckRun,
+    overall_score_delta: int,
+) -> None:
+    previous_check_run = CheckRun(
+        project_id=check_run.project_id,
+        requested_by_id=check_run.requested_by_id,
+        status=CheckRunStatus.COMPLETED.value,
+        trigger_source="manual",
+    )
+    session.add(previous_check_run)
+    session.flush()
+    session.add(
+        RunComparison(
+            check_run_id=check_run.id,
+            baseline_check_run_id=previous_check_run.id,
+            comparison_type="previous_run",
+            overall_score_delta=overall_score_delta,
+            availability_score_delta=0,
+            web_performance_score_delta=overall_score_delta,
+            accessibility_score_delta=0,
+            seo_basic_quality_score_delta=0,
+            response_time_delta_ms=0,
+            performance_score_delta=overall_score_delta,
+            deployment_risk_changed=False,
+            summary="직전 검사와 비교했습니다.",
+        )
+    )
+    session.commit()
+
+
+def test_regressed_judgment_becomes_a_warning_statement_with_evidence(session: Session) -> None:
+    _, check_run = create_project_and_check_run(
+        session,
+        status=CheckRunStatus.COMPLETED,
+        failure_reason=None,
+    )
+    record_stable_score(
+        session,
+        check_run=check_run,
+        score_breakdown=usual_range_breakdown(
+            judgment_entry("availability", "within_usual_range", current=100, baseline=100),
+            judgment_entry("web_performance", "regressed", current=84, baseline=93, tolerance=6.0),
+        ),
+    )
+
+    diagnosis_input = ai_diagnosis_inputs.build_ai_diagnosis_input(
+        session,
+        check_run_id=check_run.id,
+    )
+
+    statement_by_id = {statement.id: statement for statement in diagnosis_input.statements}
+    regression = statement_by_id["usual-range-regression"]
+    assert regression.statement_type == AIDiagnosisStatementType.CONFIRMED_OBSERVATION
+    assert regression.severity == AIDiagnosisSeverity.WARNING
+    assert regression.category == "regression"
+    assert regression.summary == (
+        "웹 성능 점수가 평소 수준(93점)보다 9점 낮습니다 — 평소 흔들림(±6점) 밖입니다."
+    )
+    assert regression.evidence_ids == ["regression-judgment"]
+
+    evidence_by_id = {item.id: item for item in diagnosis_input.evidence_items}
+    evidence = evidence_by_id["regression-judgment"]
+    assert evidence.kind == AIDiagnosisEvidenceKind.REGRESSION_JUDGMENT
+    assert evidence.details == {
+        "rule": "usual-range-v1",
+        "judged_count": 2,
+        "regressed_count": 1,
+        "improved_count": 0,
+        "availability_status": "within_usual_range",
+        "availability_current": 100,
+        "availability_baseline": 100,
+        "availability_delta": 0,
+        "availability_tolerance": 0.0,
+        "availability_history_count": 28,
+        "web_performance_status": "regressed",
+        "web_performance_current": 84,
+        "web_performance_baseline": 93,
+        "web_performance_delta": -9,
+        "web_performance_tolerance": 6.0,
+        "web_performance_history_count": 28,
+    }
+
+
+def test_regressed_categories_share_one_statement(session: Session) -> None:
+    _, check_run = create_project_and_check_run(
+        session,
+        status=CheckRunStatus.COMPLETED,
+        failure_reason=None,
+    )
+    record_stable_score(
+        session,
+        check_run=check_run,
+        score_breakdown=usual_range_breakdown(
+            judgment_entry("web_performance", "regressed", current=84, baseline=93, tolerance=6.0),
+            judgment_entry("accessibility", "regressed", current=95, baseline=100),
+        ),
+    )
+
+    diagnosis_input = ai_diagnosis_inputs.build_ai_diagnosis_input(
+        session,
+        check_run_id=check_run.id,
+    )
+
+    regression_statements = [
+        statement for statement in diagnosis_input.statements if statement.category == "regression"
+    ]
+    assert [statement.id for statement in regression_statements] == ["usual-range-regression"]
+    assert regression_statements[0].summary == (
+        "웹 성능 점수가 평소 수준(93점)보다 9점 낮습니다 — 평소 흔들림(±6점) 밖입니다. "
+        "접근성 점수가 평소 수준(100점)보다 5점 낮습니다 — 평소 흔들림(±0점) 밖입니다."
+    )
+
+
+def test_drop_from_previous_run_within_usual_range_is_not_a_regression(session: Session) -> None:
+    _, check_run = create_project_and_check_run(
+        session,
+        status=CheckRunStatus.COMPLETED,
+        failure_reason=None,
+    )
+    record_stable_score(
+        session,
+        check_run=check_run,
+        score_breakdown=usual_range_breakdown(
+            judgment_entry("availability", "within_usual_range", current=100, baseline=100),
+            judgment_entry(
+                "web_performance",
+                "within_usual_range",
+                current=88,
+                baseline=93,
+                tolerance=6.0,
+            ),
+        ),
+    )
+    record_previous_run_comparison(session, check_run=check_run, overall_score_delta=-5)
+
+    diagnosis_input = ai_diagnosis_inputs.build_ai_diagnosis_input(
+        session,
+        check_run_id=check_run.id,
+    )
+
+    # 직전 검사보다 5점 낮지만 평소 흔들림 안이다 — 경고하지 않는다.
+    assert [statement.id for statement in diagnosis_input.statements] == [
+        "score-result-deployment-risk"
+    ]
+    evidence_by_id = {item.id: item for item in diagnosis_input.evidence_items}
+    # 직전 대비 사실은 근거로 그대로 남는다.
+    assert evidence_by_id["run-comparison"].details["overall_score_delta"] == -5
+    assert evidence_by_id["regression-judgment"].details["regressed_count"] == 0
+
+
+@pytest.mark.parametrize(
+    "score_breakdown",
+    [
+        None,
+        # 새 규칙 이전에 채점된 검사.
+        {"version": 1, "categories": []},
+        # 첫 검사 — 판정한 카테고리가 없다.
+        {"version": 2, "regression": {"rule": "usual-range-v1", "categories": []}},
+    ],
+)
+def test_run_without_a_judgment_has_no_regression_signal(
+    session: Session,
+    score_breakdown: dict[str, Any] | None,
+) -> None:
+    _, check_run = create_project_and_check_run(
+        session,
+        status=CheckRunStatus.COMPLETED,
+        failure_reason=None,
+    )
+    record_stable_score(session, check_run=check_run, score_breakdown=score_breakdown)
+    record_previous_run_comparison(session, check_run=check_run, overall_score_delta=-5)
+
+    diagnosis_input = ai_diagnosis_inputs.build_ai_diagnosis_input(
+        session,
+        check_run_id=check_run.id,
+    )
+
+    assert "regression" not in {statement.category for statement in diagnosis_input.statements}
+    assert "regression-judgment" not in {item.id for item in diagnosis_input.evidence_items}

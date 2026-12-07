@@ -64,7 +64,7 @@ HTTPS로 실서비스 중이며, **AIM 자신을 첫 프로젝트로 등록해 �
 | **AI** | Anthropic Claude API — structured output, deterministic fallback |
 | **Data** | PostgreSQL, Redis |
 | **Infra** | Docker Compose, Caddy, Oracle Cloud Ampere A1(ARM) 단일 VM, GitHub Actions CI |
-| **품질** | ruff · mypy · pytest(커버리지 게이트) / ESLint · Vitest · TS strict / Playwright E2E — 테스트 778건, CI 4종 게이트 |
+| **품질** | ruff · mypy · pytest(커버리지 게이트) / ESLint · Vitest · TS strict / Playwright E2E — 테스트 968건, CI 4종 게이트 |
 
 ## 아키텍처
 
@@ -117,7 +117,8 @@ CI가 쓰는 배포 훅 토큰은 **DB에 sha256 해시만 저장**하고 원문
 **6. 운영으로 증명**
 Caddy 자동 HTTPS 위에 감시를 세 겹으로 둡니다 — VM 안의 디스크·스왑 경보, /metrics 기반
 서비스 경보(검사 큐 정체 · 스케줄러 심장박동 · 인시던트), 그리고 VM이 통째로 죽는 경우를 잡는
-GitHub Actions 외부 프로브. 백업은 일일 DB 덤프·주간 아티팩트의 오프박스 사본(쓰기 전용
+VM 밖 감시(외부 업타임 모니터가 1차, 예약 실행이 보장되지 않는 GitHub Actions 프로브는 2차).
+백업은 일일 DB 덤프·주간 아티팩트의 오프박스 사본(쓰기 전용
 사전 인증 URL) + 주간 부트 볼륨 백업 + 시크릿 번들의 암호화 오프박스 사본까지이고,
 **복원 리허설을 원커맨드·자동 판정으로 만들어 실백업으로 정기 검증**합니다.
 GCP → Oracle Cloud 이전도 이 런북으로 수행했습니다.

@@ -17,7 +17,7 @@ dependencies = [
     "sqlalchemy",
     "uvicorn[standard]",
     "playwright>=1.65.2",
-    "anthropic>=0.116.0",
+    "anthropic>=2.17.0",
 ]
 
 [dependency-groups]

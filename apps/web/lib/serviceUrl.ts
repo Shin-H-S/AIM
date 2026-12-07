@@ -24,3 +24,26 @@ export function isHttpUrl(value: string): boolean {
     return false;
   }
 }
+
+function hostnameOf(value: string): string | null {
+  const normalized = normalizeServiceUrl(value);
+  if (!isHttpUrl(normalized)) {
+    return null;
+  }
+
+  // URL이 소문자·punycode로 맞춰 준다. 끝의 점(FQDN 표기)만 직접 뗀다.
+  return new URL(normalized).hostname.replace(/\.$/, "") || null;
+}
+
+/**
+ * 입력 중인 주소가 저장된 주소와 다른 호스트를 가리키는지.
+ *
+ * 도메인 인증은 호스트 단위라서 호스트가 바뀌면 서버가 인증을 초기화한다. 그 사실을
+ * 저장하기 전에 알리는 용도다 — 판정 자체는 서버가 한다. 아직 주소로 읽히지 않는
+ * 입력(타이핑 중)은 "바뀐다"고 하지 않는다.
+ */
+export function movesToAnotherHost(savedUrl: string, typedUrl: string): boolean {
+  const savedHost = hostnameOf(savedUrl);
+  const typedHost = hostnameOf(typedUrl);
+  return savedHost !== null && typedHost !== null && savedHost !== typedHost;
+}

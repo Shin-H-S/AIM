@@ -91,6 +91,29 @@ def normalize_hostname(hostname: str) -> str:
     return hostname.strip().lower().rstrip(".")
 
 
+def service_url_hostname(raw_url: str) -> str | None:
+    try:
+        hostname = urlparse(raw_url).hostname
+    except ValueError:
+        return None
+
+    if hostname is None:
+        return None
+
+    return normalize_hostname(hostname) or None
+
+
+def has_same_hostname(first_url: str, second_url: str) -> bool:
+    """Whether two service URLs point at the same host.
+
+    Domain ownership is proven per host, so this is the question that decides
+    whether an existing verification still covers an edited service URL. A URL
+    whose host cannot be read never matches anything, not even itself.
+    """
+    first_hostname = service_url_hostname(first_url)
+    return first_hostname is not None and first_hostname == service_url_hostname(second_url)
+
+
 def is_blocked_hostname(hostname: str) -> bool:
     labels = hostname.split(".")
     if hostname in CLOUD_METADATA_HOSTS:

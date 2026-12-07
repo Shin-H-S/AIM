@@ -673,6 +673,24 @@ def run_check_run(check_run_id: str) -> None:
             )
             return
 
+        if not project.is_verified:
+            # 검사가 큐에서 기다리는 사이 서비스 URL의 호스트가 바뀌면 도메인 인증이
+            # 풀린다. 인증하지 않은 호스트로는 요청을 보내지 않는다. 대상 서비스가
+            # 실패한 것이 아니라 검사를 하지 않은 것이므로 실패가 아닌 취소로 남긴다.
+            logger.warning(
+                "Check run cancelled because the project domain is not verified.",
+                extra={
+                    "project_id": str(project.id),
+                    "check_run_id": str(parsed_check_run_id),
+                },
+            )
+            check_run_service.cancel_check_run(
+                session,
+                project_id=project.id,
+                check_run_id=parsed_check_run_id,
+            )
+            return
+
         try:
             availability_result = scan_http_availability(project.service_url)
         except Exception:

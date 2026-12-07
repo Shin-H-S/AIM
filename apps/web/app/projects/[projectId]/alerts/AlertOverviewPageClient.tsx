@@ -277,16 +277,10 @@ export function AlertOverviewPageClient({ projectId }: { projectId: string }) {
     setSettingsSubmitState("submitting");
     const result = await updateProject({
       projectId: project.id,
+      // 이 화면이 편집하는 필드만 보낸다. 화면을 열 때 불러온 서비스 URL 같은 값을
+      // 함께 보내면, 그 사이 다른 곳에서 바뀐 설정을 옛 값으로 되돌린다 — 호스트가
+      // 되돌아가면 도메인 인증까지 풀린다.
       payload: {
-        name: project.name,
-        service_url: project.service_url,
-        // Read 스키마가 Create의 default를 물려받아 optional로 생성된다 —
-        // 응답에는 항상 실려 오므로 여기서 null로 정규화한다.
-        description: project.description ?? null,
-        environment: project.environment,
-        scan_interval_minutes: project.scan_interval_minutes,
-        response_time_threshold_ms: project.response_time_threshold_ms,
-        quality_score_threshold: project.quality_score_threshold,
         alert_email_enabled: settingsForm.alertEmailEnabled,
         alert_recipient_email: recipientEmail,
         alert_webhook_url: webhookUrl

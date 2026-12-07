@@ -50,10 +50,10 @@ class ArtifactRetentionPolicy:
 
 # 검사 id를 뽑는 SELECT. nullable 컬럼(baseline_check_run_id 등)에서 뽑으면
 # UUID | None 이 되지만, 부르는 쪽이 NULL을 걸러낸 뒤 넘긴다.
-CheckRunIdSelect = Select[tuple[UUID]] | Select[tuple[UUID | None]]
+CheckRunIdSelect = Select[UUID] | Select[UUID | None]
 
 
-def as_id_select(statement: CompoundSelect[tuple[UUID]]) -> Select[tuple[UUID]]:
+def as_id_select(statement: CompoundSelect[UUID]) -> Select[UUID]:
     """UNION 결과를 다시 IN 절에 넣을 수 있는 SELECT로 감싼다.
 
     CompoundSelect는 또 union할 수 없고 IN 절에서도 다루기 번거로워서,
@@ -63,7 +63,7 @@ def as_id_select(statement: CompoundSelect[tuple[UUID]]) -> Select[tuple[UUID]]:
     return select(subquery.c[0])
 
 
-def artifact_ids_for_check_runs(check_run_ids: CheckRunIdSelect) -> Select[tuple[UUID]]:
+def artifact_ids_for_check_runs(check_run_ids: CheckRunIdSelect) -> Select[UUID]:
     """해당 검사들에 속한 아티팩트 id — 검사에 직접 달린 것과 연결된 시나리오 실행의 것."""
     direct = select(Artifact.id).where(Artifact.check_run_id.in_(check_run_ids))
     through_scenario_run = select(Artifact.id).where(
@@ -74,7 +74,7 @@ def artifact_ids_for_check_runs(check_run_ids: CheckRunIdSelect) -> Select[tuple
     return as_id_select(union(direct, through_scenario_run))
 
 
-def preserved_artifact_ids() -> Select[tuple[UUID]]:
+def preserved_artifact_ids() -> Select[UUID]:
     """나이와 무관하게 남길 아티팩트 — 프로젝트 베이스라인 검사의 근거."""
     baseline_check_run_ids = select(Project.baseline_check_run_id).where(
         Project.baseline_check_run_id.is_not(None)
@@ -82,7 +82,7 @@ def preserved_artifact_ids() -> Select[tuple[UUID]]:
     return artifact_ids_for_check_runs(baseline_check_run_ids)
 
 
-def long_lived_artifact_ids() -> Select[tuple[UUID]]:
+def long_lived_artifact_ids() -> Select[UUID]:
     """장애 등급으로 오래 남길 아티팩트.
 
     조사 에이전트가 참조한 검사를 포함하는 이유: 그 근거가 사라지면 조사 결론을

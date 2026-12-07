@@ -54,10 +54,21 @@ RUN uv sync --frozen --no-dev --no-install-project
 # Chromium은 Playwright 버전(= 잠금 파일)에만 달려 있으므로 소스 COPY보다 위에 둔다.
 # 시스템 패키지를 설치하므로 root로 실행하고, 브라우저 파일의 소유자는 같은 RUN 안에서
 # 바꾼다 — 같은 레이어 안에서는 복제가 일어나지 않는다.
+#
+# Lighthouse(CHROME_PATH)가 시나리오와 같은 브라우저를 쓰도록 실행 파일에 링크를 건다.
+# 그 위치는 Playwright에게 묻는다. 디렉토리 이름은 버전과 CPU 구조에 따라 달라서
+# (arm64에서 1.60은 chrome-linux, 1.65는 chrome-linux-arm64) 이름으로 찾으면 Playwright를
+# 올릴 때 빌드가 깨진다.
+#
+# libatomic1: Playwright 1.65의 드라이버(패키지에 들어 있는 node)가 arm64에서 이
+# 라이브러리를 요구하는데 slim 이미지에는 없다. 없으면 `playwright` 명령이 시작하지
+# 못하고, 시나리오 실행도 같은 이유로 실패한다.
 USER root
-RUN playwright install --with-deps chromium \
-    && chromium_path="$(find /ms-playwright -type f \( -path '*/chrome-linux/chrome' -o -path '*/chrome-linux64/chrome' \) | head -n 1)" \
-    && test -n "${chromium_path}" \
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends libatomic1 \
+    && playwright install --with-deps chromium \
+    && chromium_path="$(python -c 'from playwright.sync_api import sync_playwright; playwright = sync_playwright().start(); print(playwright.chromium.executable_path); playwright.stop()')" \
+    && test -x "${chromium_path}" \
     && ln -s "${chromium_path}" /usr/local/bin/chromium \
     && chown -R aim:aim /ms-playwright
 USER aim

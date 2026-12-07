@@ -420,6 +420,9 @@ scripts/monitor-vm-health.sh test   # 발송 경로 확인
 1. **1차 — 외부 업타임 모니터**(UptimeRobot 무료, 5분 간격). 저장소 활동과 무관하게
    돕니다. 모니터는 두 개가 필요합니다: `https://qaaimsync.com`(웹)과
    `https://api.qaaimsync.com/health`(API). 웹만 등록하면 API만 죽은 경우를 놓칩니다.
+   유형은 둘 다 HTTP(s)입니다. 이 유형은 기본으로 HEAD 요청을 보내므로 `/health`는
+   HEAD에도 GET과 같은 헤더로 200을 돌려줍니다. 이 처리가 빠지면 API가 정상이어도
+   모니터에는 405로 Down이 찍힙니다(2026-12-07에 실제로 겪었습니다).
 2. **2차 — GitHub Actions `uptime` 워크플로.** 같은 두 주소를 프로브하고, 저장소 시크릿
    `OPS_WEBHOOK_URL`에 webhook URL이 있으면 Discord로도 알립니다(없으면 GitHub 실패
    메일만).

@@ -4,7 +4,7 @@
 
 ## Health
 
-- `GET /health`
+- `GET /health` — `HEAD`에도 본문 없이 같은 헤더로 응답합니다. 외부 업타임 모니터가 HEAD로 확인하기 때문입니다.
 - `GET /health/database`
 
 ## Auth

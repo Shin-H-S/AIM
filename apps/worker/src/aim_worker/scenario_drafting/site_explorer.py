@@ -263,6 +263,7 @@ class SiteExplorer:
                     ref=f"{number}-{order}" if selector else None,
                     kind=raw.kind,
                     text=raw.text or raw.label or "",
+                    label=raw.label if raw.text and raw.label != raw.text else None,
                     can_press=selector is not None and can_press(raw, page_url=seen.base),
                     selector=selector,
                     path=path_in_site(raw.href, page_url=seen.base) if raw.href else None,

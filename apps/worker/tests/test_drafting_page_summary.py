@@ -216,6 +216,21 @@ def test_the_model_sees_references_and_never_selectors() -> None:
     }
 
 
+def test_a_separate_name_is_shown_next_to_the_text() -> None:
+    page = summary(element(1, kind="link", text="나가기", label="로그아웃", path="/session/end"))
+
+    assert summary_for_model(page)["elements"] == [
+        {
+            "ref": "3-1",
+            "kind": "link",
+            "text": "나가기",
+            "label": "로그아웃",
+            "path": "/session/end",
+            "can_press": True,
+        }
+    ]
+
+
 def test_long_pages_are_cut_and_say_so() -> None:
     page = summary(
         element(1, kind="heading", text="제" * 100),

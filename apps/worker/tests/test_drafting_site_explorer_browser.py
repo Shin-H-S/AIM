@@ -264,16 +264,19 @@ def test_icon_buttons_and_relative_links() -> None:
         Block('<base href="/">'),
         Block('<button aria-label="메뉴 열기"><svg width="20" height="20"></svg></button>'),
         Block('<a href="pricing">요금</a>'),
+        Block('<a href="/session/end" title="로그아웃">나가기</a>'),
     )
     with visiting(small_site(SitePage("/docs/guide", "안내", blocks))) as visit:
-        icon, link = visit.see("/docs/guide").elements
+        icon, link, leave = visit.see("/docs/guide").elements
 
-    assert (icon.selector, icon.text, icon.can_press) == (
+    assert (icon.selector, icon.text, icon.label, icon.can_press) == (
         '[aria-label="메뉴 열기"]',
         "메뉴 열기",
+        None,
         True,
     )
     assert (link.selector, link.path, link.can_press) == ('a[href="pricing"]', "/pricing", True)
+    assert (leave.text, leave.label, leave.can_press) == ("나가기", "로그아웃", False)
 
 
 def test_late_content_is_in_the_summary() -> None:

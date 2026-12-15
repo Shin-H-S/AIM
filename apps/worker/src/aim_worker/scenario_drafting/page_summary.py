@@ -55,9 +55,15 @@ class PageElement(BaseModel, frozen=True):
     ref: str | None  # 이 요소만 가리키는 셀렉터가 없으면 None
     kind: str
     text: str
+    label: str | None = None  # 화면의 글 말고 따로 붙은 이름
     can_press: bool
     selector: str | None
     path: str | None  # 같은 오리진 링크가 가는 곳. 쿼리는 남기고 # 뒤는 뺀다
+
+    @property
+    def full_name(self) -> str:
+        """금지 판정에 쓴다. 글은 "나가기"인데 따로 붙은 이름이 "로그아웃"일 수 있다."""
+        return f"{self.text} {self.label or ''}"
 
 
 class PageSummary(BaseModel, frozen=True):
@@ -172,6 +178,8 @@ def summary_for_model(summary: PageSummary, *, unsafe: Collection[str] = ()) -> 
             "text": _shown(element.text, MAX_ELEMENT_CHARS),
             "can_press": element.can_press and element.selector not in unsafe,
         }
+        if element.label is not None:
+            shown["label"] = _shown(element.label, MAX_ELEMENT_CHARS)
         if element.path is not None:
             shown["path"] = mask_secret_values(element.path)
         elements.append(shown)

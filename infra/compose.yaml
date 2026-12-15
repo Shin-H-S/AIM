@@ -126,6 +126,9 @@ services:
       context: ..
       dockerfile: apps/worker/Dockerfile
     restart: unless-stopped
+    # Chrome이 끝나면서 남기는 자식 프로세스를 거둔다. PID 1이 할 일인데 Celery는 하지
+    # 않아서, 없으면 검사할 때마다 쌓이다가 컨테이너의 프로세스 한도에 닿는다.
+    init: true
     logging: *aim-logging
     environment: *aim-env
     depends_on:

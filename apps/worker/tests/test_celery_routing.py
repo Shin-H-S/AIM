@@ -5,6 +5,9 @@
 아니라 계약으로 지킨다.
 """
 
+import re
+from pathlib import Path
+
 from aim_api.services import scan_queue
 from aim_api.services.scan_queue import (
     AGENT_QUEUE,
@@ -23,6 +26,14 @@ from aim_worker.celery_app import celery_app
 def routed_queue(task_name: str) -> str | None:
     route = celery_app.conf.task_routes.get(task_name)
     return route["queue"] if route else None
+
+
+def compose_service_consuming(queue: str) -> str:
+    """그 큐를 맡은 서비스의 정의."""
+    compose = Path("infra/compose.yaml").read_text(encoding="utf-8")
+    services = re.split(r"^  (?=[\w-]+:$)", compose, flags=re.MULTILINE)
+    [service] = [text for text in services if re.search(rf"--queues=\S*\b{queue}\b", text)]
+    return service
 
 
 def test_agent_investigation_is_isolated_from_scans() -> None:
@@ -69,3 +80,15 @@ def test_every_routed_queue_has_a_worker_consuming_it() -> None:
 
     assert "--queues=scans,celery" in compose
     assert "--queues=agent" in compose
+
+
+def test_the_service_that_runs_browsers_has_an_init() -> None:
+    """Chrome이 끝나며 남긴 프로세스는 PID 1이 거둬야 한다. Celery는 거두지 않는다.
+
+    init이 없으면 검사할 때마다 쌓이고, 오래 배포하지 않으면 컨테이너의 프로세스 한도에
+    닿는다. 오류 없이 몇 달에 걸쳐 쌓이므로 그전에는 알아채기 어렵다.
+    """
+    for task_name in (RUN_CHECK_RUN_TASK_NAME, RUN_SCENARIO_RUN_TASK_NAME):
+        queue = routed_queue(task_name)
+        assert queue is not None
+        assert "\n    init: true\n" in compose_service_consuming(queue)

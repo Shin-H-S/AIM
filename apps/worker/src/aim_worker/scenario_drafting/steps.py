@@ -11,7 +11,10 @@ from aim_worker.playwright_runner import (
     NAVIGATION_NOT_ALLOWED_MESSAGE,
     PageProtocol,
     execute_step,
+    mask_secret_values,
 )
+
+MAX_ERROR_CHARS = 300
 
 
 def to_test_steps(
@@ -33,6 +36,11 @@ def to_test_steps(
         )
         for order, step in enumerate(scenario.steps, start=1)
     ]
+
+
+def one_line_error(message: str) -> str:
+    """모델에게 보일 오류. 둘째 줄부터는 Playwright의 기록이고 쪽의 HTML이 섞여 있다."""
+    return mask_secret_values(message.partition("\n")[0])[:MAX_ERROR_CHARS]
 
 
 def checked_step_executor(

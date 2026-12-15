@@ -52,6 +52,9 @@ class SiteServer:
         return self
 
     def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def close(self) -> None:
         self._http.shutdown()
         self._http.server_close()
 

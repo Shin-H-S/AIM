@@ -6,7 +6,11 @@ import pytest
 from aim_api.schemas import scenario as schema
 from aim_api.url_validation import ResolvedAddress
 from aim_worker.playwright_runner import NAVIGATION_NOT_ALLOWED_MESSAGE, PageProtocol
-from aim_worker.scenario_drafting.steps import checked_step_executor, to_test_steps
+from aim_worker.scenario_drafting.steps import (
+    checked_step_executor,
+    one_line_error,
+    to_test_steps,
+)
 
 Call = tuple[str, dict[str, Any]]
 
@@ -45,6 +49,19 @@ def run_step(page: RecordingPage, step: schema.TestStepCreate, *, step_timeout_m
 
 def navigate(url: str) -> schema.TestStepCreate:
     return schema.TestStepCreate(action=schema.TestStepAction.NAVIGATE, target=url)
+
+
+def test_errors_shown_to_the_model_have_no_page_source() -> None:
+    message = (
+        "Locator.click: Timeout 5000ms exceeded.\n"
+        'Call log:\n  - <a href="/x">남의 글</a> intercepts pointer events'
+    )
+
+    assert one_line_error(message) == "Locator.click: Timeout 5000ms exceeded."
+    assert one_line_error("goto http://site.example/?token=abc failed") == (
+        "goto http://site.example/?token=[masked] failed"
+    )
+    assert len(one_line_error("가" * 1_000)) == 300
 
 
 def test_steps_keep_their_order_and_content() -> None:

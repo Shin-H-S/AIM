@@ -1,11 +1,65 @@
+import contextlib
 import json
+import queue
+import signal
+import socket
 import subprocess
-from collections.abc import Sequence
+import sys
+import threading
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
+import pytest
 from aim_api.url_validation import ResolvedAddress
-from aim_worker.lighthouse import extract_top_audits, run_lighthouse_scan
+from aim_worker import lighthouse
+from aim_worker.lighthouse import (
+    extract_top_audits,
+    run_lighthouse_command,
+    run_lighthouse_scan,
+)
+from celery.exceptions import SoftTimeLimitExceeded
 from socks_client import browser_can_reach
+
+# 아래 프로그램을 실행하는 명령. 표준 라이브러리만 쓰므로, 작업 폴더와 설치된 패키지를 살피지
+# 않게 해서(-IS) 빨리 띄운다.
+PYTHON = [sys.executable, "-IS", "-c"]
+
+# 브라우저 역할을 하는 프로세스. 시험이 연결을 끊거나 누가 끝낼 때까지 산다.
+BROWSER_PROGRAM = """
+import socket, sys
+socket.create_connection(("127.0.0.1", int(sys.argv[1]))).recv(1)
+"""
+
+# chrome-launcher처럼 브라우저를 별도 세션으로 띄우고, 제한 시간 안에 끝나지 않는 CLI.
+ENDLESS_CLI_PROGRAM = """
+import subprocess, sys, time
+subprocess.Popen(
+    [sys.executable, "-IS", "-c", sys.argv[1], sys.argv[2]],
+    stdin=subprocess.DEVNULL,
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+    start_new_session=True,
+)
+time.sleep(60)
+"""
+
+# 앞에 붙이면 종료 신호에 답하지 않는 CLI가 된다.
+IGNORE_INTERRUPT = """
+import signal
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+"""
+
+# chrome-launcher처럼 임시 프로필을 만들고, SIGINT를 받으면 지우고 끝나는 CLI.
+TIDY_CLI_PROGRAM = """
+import pathlib, signal, sys, time
+profile = pathlib.Path(sys.argv[1])
+def close(*_):
+    profile.unlink()
+    sys.exit(130)
+signal.signal(signal.SIGINT, close)
+profile.touch()
+time.sleep(60)
+"""
 
 
 def public_resolver(hostname: str, port: int | None) -> list[ResolvedAddress]:
@@ -221,6 +275,107 @@ def test_run_lighthouse_scan_prefers_report_over_nonzero_exit_code() -> None:
     assert result.is_successful is True
     assert result.performance_score == 92
     assert result.failure_reason is None
+
+
+def test_run_lighthouse_command_returns_output_and_exit_code() -> None:
+    program = "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"
+
+    completed_process = run_lighthouse_command([*PYTHON, program], 30)
+
+    assert completed_process.returncode == 3
+    assert completed_process.stdout == "out\n"
+    assert completed_process.stderr == "err\n"
+
+
+@pytest.fixture()
+def lifeline() -> Iterator[socket.socket]:
+    """가짜 브라우저가 연결해 오는 곳. 그 연결은 브라우저가 살아 있는 동안만 이어진다."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        yield server
+
+
+def endless_cli(lifeline: socket.socket, *, setup: str = "") -> list[str]:
+    port = lifeline.getsockname()[1]
+    return [*PYTHON, setup + ENDLESS_CLI_PROGRAM, BROWSER_PROGRAM, str(port)]
+
+
+def time_out_with_browser_running(lifeline: socket.socket, *, setup: str) -> socket.socket:
+    """브라우저가 떠 있는 채로 시간이 초과되게 하고, 그 브라우저와의 연결을 돌려준다.
+
+    프로세스가 뜨는 시간은 컴퓨터와 그때의 부하에 따라 다르다. 브라우저가 뜨기 전에 시간이
+    초과됐으면 확인할 것이 없으므로, 제한 시간을 늘려 다시 한다.
+    """
+    lifeline.settimeout(1)
+    for timeout_seconds in (2, 10, 30):
+        with pytest.raises(subprocess.TimeoutExpired):
+            run_lighthouse_command(endless_cli(lifeline, setup=setup), timeout_seconds)
+        with contextlib.suppress(TimeoutError):
+            return lifeline.accept()[0]
+    raise AssertionError("The fake browser never started.")
+
+
+def is_gone(browser: socket.socket) -> bool:
+    """브라우저가 끝났는지. 끝난 프로세스의 연결은 운영체제가 끊는다."""
+    with browser:
+        browser.settimeout(5)
+        try:
+            return browser.recv(1) == b""
+        except ConnectionResetError:
+            # 윈도우는 강제 종료된 프로세스의 연결을 이렇게 끊는다.
+            return True
+        except TimeoutError:
+            return False
+
+
+@pytest.mark.parametrize("setup", ["", IGNORE_INTERRUPT], ids=["cli-exits", "cli-does-not-react"])
+def test_timed_out_command_leaves_no_browser_running(
+    monkeypatch: pytest.MonkeyPatch,
+    lifeline: socket.socket,
+    setup: str,
+) -> None:
+    monkeypatch.setattr(lighthouse, "CLI_SHUTDOWN_SECONDS", 0.2)
+
+    browser = time_out_with_browser_running(lifeline, setup=setup)
+
+    assert is_gone(browser)
+
+
+def test_timed_out_cli_gets_to_remove_its_browser_profile(tmp_path: Path) -> None:
+    if sys.platform == "win32":
+        pytest.skip("윈도우에서는 CLI를 기다리지 않고 강제 종료한다.")
+
+    profile = tmp_path / "profile"
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_lighthouse_command([*PYTHON, TIDY_CLI_PROGRAM, str(profile)], 1)
+
+    assert not profile.exists()
+
+
+def test_command_cut_by_celery_leaves_no_browser_running(lifeline: socket.socket) -> None:
+    if sys.platform == "win32":
+        pytest.skip("Celery의 시간 제한은 윈도우에 없는 신호로 온다.")
+
+    def exceed_soft_time_limit(*_: object) -> None:
+        raise SoftTimeLimitExceeded
+
+    test_thread = threading.get_ident()
+    browsers: queue.SimpleQueue[socket.socket] = queue.SimpleQueue()
+
+    def cut_once_browser_runs() -> None:
+        browsers.put(lifeline.accept()[0])
+        signal.pthread_kill(test_thread, signal.SIGUSR1)
+
+    lifeline.settimeout(30)
+    previous_handler = signal.signal(signal.SIGUSR1, exceed_soft_time_limit)
+    try:
+        threading.Thread(target=cut_once_browser_runs).start()
+        with pytest.raises(SoftTimeLimitExceeded):
+            run_lighthouse_command(endless_cli(lifeline), 60)
+    finally:
+        signal.signal(signal.SIGUSR1, previous_handler)
+
+    assert is_gone(browsers.get(timeout=1))
 
 
 def test_extract_top_audits_ranks_savings_then_score() -> None:

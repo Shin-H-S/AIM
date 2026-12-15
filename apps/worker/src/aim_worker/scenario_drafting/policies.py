@@ -4,13 +4,25 @@ import json
 from collections.abc import Generator, Mapping, Sequence
 from typing import Any, cast
 
-from anthropic.types import MessageParam
+from anthropic import transform_schema
+from anthropic.types import MessageParam, ToolParam, ToolResultBlockParam
 
 from aim_worker.scenario_drafting.draft_rules import MAX_DRAFT_STEPS, MAX_WAIT_MS, place_of
 from aim_worker.scenario_drafting.forbidden import is_forbidden
-from aim_worker.scenario_drafting.llm_client import DraftModel, DraftReply, LlmCall
+from aim_worker.scenario_drafting.llm_client import (
+    DraftModel,
+    DraftReply,
+    LlmCall,
+    ToolModel,
+    ToolUse,
+)
 from aim_worker.scenario_drafting.session import EndReason, ModelStoppedError
-from aim_worker.scenario_drafting.toolbox import SessionLimits, ToolCall, ToolResult
+from aim_worker.scenario_drafting.toolbox import (
+    TOOL_ARGUMENTS,
+    SessionLimits,
+    ToolCall,
+    ToolResult,
+)
 
 LLM_TIMEOUT_SECONDS = 90
 
@@ -65,6 +77,43 @@ FIXED_SYSTEM_PROMPT = f"""{GUIDE}
 ## 진행
 - 홈과 홈에서 이어진 페이지들의 요약을 한 번에 드립니다. 직접 더 열어 볼 수는 없습니다.
 - 초안을 실제로 돌려 보고, 통과하지 못한 것이 있으면 결과를 한 번 알려 드립니다."""
+
+EXPLORATION_SYSTEM_PROMPT = f"""{GUIDE}
+
+## 도구의 결과
+- page: 지금 화면의 요약입니다.
+- page_failure: 화면을 보지 못한 이유입니다. unreachable은 열리지 않음, error_status는 오류 응답,
+  left_host는 다른 사이트로 넘어감, not_clicked는 눌리지 않음입니다.
+- unsafe_click: 방금 누른 것이 서버에 쓰기 요청을 보내려 했다는 뜻입니다. 초안에도 쓸 수 없습니다.
+- tool_calls_left, proposals_left, seconds_left: 남은 도구 호출 수, 제안 수, 시간(초)입니다.
+  하나라도 다하면 바로 끝나고, 그때까지 통과한 제안만 남습니다.
+
+## 진행
+- 홈이 열린 채로 시작합니다. 도구는 한 번에 하나만 쓸 수 있습니다.
+- 홈을 보고 이 서비스의 핵심 기능이 무엇일지 판단한 뒤, 그 기능이 있는 페이지부터 엽니다.
+- 모달, 탭, 접힌 질문, 메뉴처럼 주소가 따로 없는 화면은 click으로 눌러야 보입니다.
+- click 도구는 가장 최근 화면의 참조 번호만 받습니다. 초안에는 지금까지 본 모든 화면의 참조 번호를
+  쓸 수 있습니다.
+- 확인할 것을 찾으면 그때그때 초안을 내세요. 초안 하나도 도구 호출 한 번입니다.
+- 핵심 기능을 모두 덮었으면 남은 횟수가 있어도 finish로 마칩니다."""
+
+TOOL_DESCRIPTIONS = {
+    "open_page": "경로로 화면을 열고 요약을 받습니다.",
+    "click": "지금 화면의 요소를 누르고, 누른 뒤의 화면 요약을 받습니다.",
+    "propose_scenario": (
+        "초안 하나를 냅니다. 새 브라우저에서 두 번 돌려 보고 모두 통과하면 제안으로 남습니다."
+    ),
+    "finish": "둘러보기를 마칩니다.",
+}
+TOOL_DEFINITIONS: list[ToolParam] = [
+    {
+        "name": name,
+        "description": TOOL_DESCRIPTIONS[name],
+        "input_schema": transform_schema(arguments),
+        "strict": True,
+    }
+    for name, arguments in TOOL_ARGUMENTS.items()
+]
 
 
 def pick_links(home: Mapping[str, object], *, home_path: str, limit: int = 5) -> list[str]:
@@ -156,6 +205,67 @@ class FixedPolicy:
         if reply.drafts is None:
             raise RuntimeError("The model did not answer with a list of drafts.")
         return reply
+
+
+class ExplorationPolicy:
+    """모델 주도 탐색(B). 무엇을 열고 누르고 낼지 모델이 한 번에 하나씩 고른다."""
+
+    def __init__(
+        self,
+        model: ToolModel,
+        *,
+        model_name: str,
+        system_prompt: str = EXPLORATION_SYSTEM_PROMPT,
+    ) -> None:
+        self.name = f"exploration:{model_name}"
+        self.llm_calls: list[LlmCall] = []
+        self._model = model
+        self._system_prompt = system_prompt
+        self._messages: list[MessageParam] = []  # 뒤에 덧붙이기만 한다
+        self._tool_uses: tuple[ToolUse, ...] = ()  # 마지막 답이 부른 도구
+
+    def next_call(self, previous: ToolResult, *, seconds_left: float) -> ToolCall | None:
+        self._messages.append(self._report(previous, seconds_left))
+        reply = self._model.choose_tool(
+            system=self._system_prompt,
+            tools=TOOL_DEFINITIONS,
+            messages=self._messages,
+            timeout_seconds=min(LLM_TIMEOUT_SECONDS, seconds_left),
+        )
+        self.llm_calls.append(reply.call)
+        _check_stop_reason(reply.call)
+        if reply.call.stop_reason == "end_turn":
+            return None
+        if reply.call.stop_reason != "tool_use" or not reply.tool_uses:
+            raise RuntimeError(f"The model chose no tool ({reply.call.stop_reason}).")
+        self._messages.append({"role": "assistant", "content": reply.content})
+        self._tool_uses = reply.tool_uses
+        return ToolCall(name=reply.tool_uses[0].name, arguments=reply.tool_uses[0].arguments)
+
+    def _report(self, previous: ToolResult, seconds_left: float) -> MessageParam:
+        content = previous.content | {"seconds_left": round(seconds_left)}
+        if not self._tool_uses:
+            return _tell("홈을 열었습니다. 둘러보고 초안을 내세요.", content)
+        ran, *skipped = self._tool_uses
+        results: list[ToolResultBlockParam] = [
+            {
+                "type": "tool_result",
+                "tool_use_id": ran.id,
+                "content": json.dumps(content, ensure_ascii=False),
+                "is_error": previous.is_error,
+            }
+        ]
+        # 부른 도구마다 결과가 있어야 다음 요청이 받아들여진다.
+        for use in skipped:
+            results.append(
+                {
+                    "type": "tool_result",
+                    "tool_use_id": use.id,
+                    "content": "도구는 한 번에 하나만 쓸 수 있어 실행하지 않았습니다.",
+                    "is_error": True,
+                }
+            )
+        return {"role": "user", "content": results}
 
 
 def _tell(request: str, material: object) -> MessageParam:

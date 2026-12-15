@@ -549,6 +549,14 @@ SQLite로 되돌리지 말 것. 그 조합은 마이그레이션이 모델과 �
 고유 동작(제약 위반 시 트랜잭션 abort, timezone-aware timestamp, 행 잠금)이
 달라도 전부 통과시킨다.
 
+실제 Chromium이 필요한 테스트(`@pytest.mark.browser`)는 기본 실행에서 빠진다. CI에서는
+End-to-end 작업이 돌린다. 로컬에서는 브라우저를 한 번 받아 둔 뒤 따로 돌린다.
+
+```bash
+uv run playwright install --only-shell chromium
+uv run pytest -m browser
+```
+
 커버리지를 보려면 `--cov`를 붙인다.
 
 ```bash

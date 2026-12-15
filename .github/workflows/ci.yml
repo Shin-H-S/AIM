@@ -173,6 +173,11 @@ jobs:
         run: |
           uv sync --locked
           pnpm install --frozen-lockfile
+      # 파이썬 테스트 중 실제 Chromium이 필요한 것들. 기본 pytest 실행(Python 작업)에서는 빠진다.
+      - name: Install Chromium for the Python browser tests
+        run: uv run playwright install --with-deps --only-shell chromium
+      - name: Run Python browser tests
+        run: uv run pytest -m browser
       - name: Install Playwright browsers
         run: pnpm --filter @aim/web exec playwright install --with-deps chromium
       # 실제 API(uvicorn)와 빌드된 웹(next start)을 Playwright webServer가 띄운다.

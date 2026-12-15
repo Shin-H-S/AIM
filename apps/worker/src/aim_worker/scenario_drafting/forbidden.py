@@ -52,6 +52,10 @@ class Refusal:
     reason: str  # 모델에게 보일 한 문장
 
 
+def mistake(reason: str) -> Refusal:
+    return Refusal(RefusalKind.OTHER, reason)
+
+
 def is_forbidden(*, name: str = "", path: str = "") -> bool:
     return _changes_something(name) or _changes_something(unquote(path))
 
@@ -69,13 +73,13 @@ def _changes_something(text: str) -> bool:
 def check_path(path: str) -> Refusal | None:
     """모델이 적은 경로를 열어도 되는지. 되면 None이다."""
     if CONTROL_CHARACTER.search(path):
-        return Refusal(RefusalKind.OTHER, "경로에 줄바꿈 같은 제어 문자를 쓸 수 없습니다.")
+        return mistake("경로에 줄바꿈 같은 제어 문자를 쓸 수 없습니다.")
     if OTHER_ADDRESS.match(path):
         return Refusal(
             RefusalKind.FORBIDDEN, "이 사이트 안의 경로만 열 수 있습니다. /로 시작하게 적으세요."
         )
     if not path.startswith("/"):
-        return Refusal(RefusalKind.OTHER, "경로는 /로 시작해야 합니다.")
+        return mistake("경로는 /로 시작해야 합니다.")
     if is_forbidden(path=path):
         return Refusal(
             RefusalKind.FORBIDDEN,

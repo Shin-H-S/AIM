@@ -1,13 +1,19 @@
 """초안의 형식과 규칙. 이 세션에서 본 것에만 기댄 초안을 저장할 수 있는 시나리오로 바꾼다."""
 
 from collections.abc import Collection
-from typing import Literal
+from typing import Literal, cast
 from urllib.parse import unquote, urljoin, urlsplit
 
 from aim_api.schemas.scenario import TestScenarioCreate, TestStepAction, TestStepCreate
 from pydantic import BaseModel, Field, ValidationError
 
-from aim_worker.scenario_drafting.forbidden import Refusal, RefusalKind, check_path, is_forbidden
+from aim_worker.scenario_drafting.forbidden import (
+    Refusal,
+    RefusalKind,
+    check_path,
+    is_forbidden,
+    mistake,
+)
 from aim_worker.scenario_drafting.page_summary import PageElement, PageSummary
 
 MAX_DRAFT_STEPS = 8
@@ -58,14 +64,14 @@ class Sightings:
 
     def add(self, summary: PageSummary) -> None:
         self._pages[summary.observation] = summary
-        self._harmless_places.add(_place(summary.path))
+        self._harmless_places.add(place_of(summary.path))
         for element in summary.elements:
             if element.ref is not None:
                 self._elements[element.ref] = (summary.observation, element)
             if element.path is not None:
                 has_forbidden_name = is_forbidden(name=element.full_name)
                 places = self._forbidden_places if has_forbidden_name else self._harmless_places
-                places.add(_place(element.path))
+                places.add(place_of(element.path))
 
     def element(self, ref: str) -> PageElement | None:
         seen = self._elements.get(ref)
@@ -74,24 +80,28 @@ class Sightings:
     def observation_of(self, ref: str) -> int:
         return self._elements[ref][0]
 
+    def selector_of(self, ref: str) -> str:
+        # 참조 번호는 셀렉터가 있는 요소에만 붙는다.
+        return cast(str, self._elements[ref][1].selector)
+
     def mark_unsafe(self, selector: str) -> None:
         self._unsafe.add(selector)
 
     def press_refusal(self, ref: str) -> Refusal | None:
         element = self.element(ref)
         if element is None:
-            return _mistake(f"{ref}은(는) 본 적 없는 참조 번호입니다.")
+            return mistake(f"{ref}은(는) 본 적 없는 참조 번호입니다.")
         if not element.can_press:
             return Refusal(RefusalKind.FORBIDDEN, "누를 수 없는 요소입니다(can_press가 false).")
         if element.selector in self._unsafe:
-            return _mistake("눌렀을 때 서버에 쓰기 요청을 보낸 요소라 다시 누를 수 없습니다.")
+            return mistake("눌렀을 때 서버에 쓰기 요청을 보낸 요소라 다시 누를 수 없습니다.")
         return None
 
     def path_refusal(self, path: str) -> Refusal | None:
         if refusal := check_path(path):
             return refusal
         # "구독하기"와 "요금제"가 같은 쪽으로 가는 사이트가 흔하다. 무해한 이름으로도 닿으면 연다.
-        if _place(path) in self._forbidden_places - self._harmless_places:
+        if place_of(path) in self._forbidden_places - self._harmless_places:
             return Refusal(
                 RefusalKind.FORBIDDEN, "로그아웃·구독처럼 상태를 바꾸는 링크가 가는 경로입니다."
             )
@@ -156,13 +166,13 @@ def build_scenario(
 def _problems_of_shape(draft: ScenarioDraft) -> list[Refusal]:
     problems = []
     if not 1 <= len(draft.name.strip()) <= MAX_NAME_CHARS:
-        problems.append(_mistake(f"이름은 1~{MAX_NAME_CHARS}자여야 합니다."))
+        problems.append(mistake(f"이름은 1~{MAX_NAME_CHARS}자여야 합니다."))
     if not draft.steps or draft.steps[0].action != "navigate":
-        problems.append(_mistake("첫 스텝은 navigate여야 합니다."))
+        problems.append(mistake("첫 스텝은 navigate여야 합니다."))
     if len(draft.steps) > MAX_DRAFT_STEPS:
-        problems.append(_mistake(f"스텝은 {MAX_DRAFT_STEPS}개까지입니다."))
+        problems.append(mistake(f"스텝은 {MAX_DRAFT_STEPS}개까지입니다."))
     if ASSERTIONS.isdisjoint(step.action for step in draft.steps):
-        problems.append(_mistake("assert_로 시작하는 확인 스텝이 하나 이상 있어야 합니다."))
+        problems.append(mistake("assert_로 시작하는 확인 스텝이 하나 이상 있어야 합니다."))
     return problems
 
 
@@ -194,43 +204,39 @@ class _StepBuilder:
                     )
                 case "wait":
                     if not value.isdecimal() or not 1 <= int(value) <= MAX_WAIT_MS:
-                        return _mistake(f"1~{MAX_WAIT_MS} 사이의 밀리초를 숫자로 적으세요.")
+                        return mistake(f"1~{MAX_WAIT_MS} 사이의 밀리초를 숫자로 적으세요.")
                     return TestStepCreate(action=action, timeout_ms=int(value))
                 case "take_screenshot":
                     return TestStepCreate(action=action)
         except ValidationError as error:
-            return _mistake(f"저장할 수 없는 값입니다: {error.errors()[0]['msg']}")
+            return mistake(f"저장할 수 없는 값입니다: {error.errors()[0]['msg']}")
 
     def _on_element(self, action: TestStepAction, ref: str) -> TestStepCreate | Refusal:
         element = self._sightings.element(ref)
         if element is None:
-            return _mistake(f"{ref}은(는) 본 적 없는 참조 번호입니다.")
+            return mistake(f"{ref}은(는) 본 적 없는 참조 번호입니다.")
         if self._sightings.observation_of(ref) in self._guard_affected:
-            return _mistake("guard_affected로 표시된 화면의 요소는 실제와 다를 수 있어 못 씁니다.")
+            return mistake("guard_affected로 표시된 화면의 요소는 실제와 다를 수 있어 못 씁니다.")
         return TestStepCreate(action=action, target=element.selector)
 
     def _text_refusal(self, text: str) -> Refusal | None:
         if not text:
-            return _mistake("화면에 있던 글을 적으세요.")
+            return mistake("화면에 있던 글을 적으세요.")
         if self._sightings.has_text(text, excluding=self._guard_affected):
             return None
         if self._sightings.has_text(text, excluding=()):
-            return _mistake("guard_affected로 표시된 화면의 글은 실제와 다를 수 있어 못 씁니다.")
-        return _mistake("화면에서 본 글이 아닙니다. 띄어쓰기와 줄바꿈까지 그대로 적으세요.")
+            return mistake("guard_affected로 표시된 화면의 글은 실제와 다를 수 있어 못 씁니다.")
+        return mistake("화면에서 본 글이 아닙니다. 띄어쓰기와 줄바꿈까지 그대로 적으세요.")
 
     def _address_refusal(self, path: str) -> Refusal | None:
         if check_path(path) is not None:
-            return _mistake("확인할 주소는 /로 시작하는 경로로 적으세요.")
+            return mistake("확인할 주소는 /로 시작하는 경로로 적으세요.")
         # 실행기는 주소의 일부인지만 본다.
         if path in self._service_url:
-            return _mistake("어느 쪽에서나 맞는 주소라 확인이 되지 않습니다.")
+            return mistake("어느 쪽에서나 맞는 주소라 확인이 되지 않습니다.")
         return None
 
 
-def _place(path: str) -> str:
+def place_of(path: str) -> str:
     """쿼리, 끝의 빗금, 퍼센트 인코딩만 다른 경로를 같은 곳으로 본다."""
     return unquote(urlsplit(urljoin(ANY_SITE, path)).path).rstrip("/")
-
-
-def _mistake(reason: str) -> Refusal:
-    return Refusal(RefusalKind.OTHER, reason)

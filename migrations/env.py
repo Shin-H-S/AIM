@@ -9,7 +9,9 @@ from sqlalchemy import engine_from_config, pool
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # 기본값(True)은 이미 만들어진 로거를 전부 끈다. 마이그레이션을 같은 프로세스에서
+    # 돌리는 테스트에서는 그 뒤로 앱의 로그가 아예 나오지 않게 된다.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 config.set_main_option("sqlalchemy.url", get_settings().database_url)
 target_metadata = Base.metadata

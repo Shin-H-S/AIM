@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from aim_api.schemas.scenario import TestScenarioCreate
 from aim_worker.scenario_drafting.llm_client import LlmCall
@@ -166,3 +167,11 @@ def llm_call(*, prompt_tokens: int = 1_000, stop_reason: str = "end_turn") -> Ll
         latency_ms=5,
         stop_reason=stop_reason,
     )
+
+
+def ref_of(result: ToolResult, *texts: str) -> str:
+    """모델이 본 화면에서 이 글을 가진 하나뿐인 요소의 참조 번호."""
+    page: Any = result.content["page"]
+    refs = [item["ref"] for item in page["headings"] + page["elements"] if item["text"] in texts]
+    assert len(refs) == 1, (texts, page)
+    return str(refs[0])

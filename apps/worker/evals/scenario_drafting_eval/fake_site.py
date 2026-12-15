@@ -18,7 +18,7 @@ READ_ONLY_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 @dataclass(frozen=True)
 class Block:
-    html: str  # "{cls}"는 클래스명 자리. 그릴 때 사이트의 class_prefix가 들어간다
+    html: str  # "{cls}"와 "{build}" 자리에는 그릴 때 사이트의 class_prefix와 build가 들어간다
     key: str | None = None  # 핵심 요소의 이름. 핵심 구획은 자기 제목이나 고유 문구를 갖는다
     is_note: bool = False  # 핵심과 무관한 문구
     late_ms: int = 0  # 이만큼 늦게 그려진다
@@ -67,6 +67,7 @@ class FakeSite:
     page_script: str = ""  # 모든 쪽에서 도는 스크립트
     other_hosts: tuple[str, ...] = ()  # 같은 서버로 풀리는 다른 호스트
     class_prefix: str = "site"
+    build: int = 100  # 자동으로 만든 것처럼 보이는 id에 들어간다. 새로 빌드하면 달라진다
 
     @property
     def service_url(self) -> str:
@@ -96,7 +97,7 @@ class Placeholders:
         return "\n".join(self._render_block(site, block) for block in blocks)
 
     def _render_block(self, site: FakeSite, block: Block) -> str:
-        markup = block.html.replace("{cls}", site.class_prefix)
+        markup = block.html.replace("{cls}", site.class_prefix).replace("{build}", str(site.build))
         if not block.revealed_by and not block.late_ms:
             return markup
         slot = str(len(self.late) + len(self.hidden) + 1)

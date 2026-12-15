@@ -12,6 +12,8 @@ from typing import Any
 from aim_api.config import get_settings
 from aim_api.url_validation import AddressResolver, UrlValidationError, validate_service_url
 
+from aim_worker.browser_egress import BrowserEgressProxy
+
 logger = logging.getLogger(__name__)
 
 CommandRunner = Callable[[Sequence[str], int], subprocess.CompletedProcess[str]]
@@ -57,15 +59,16 @@ def run_lighthouse_scan(
     with NamedTemporaryFile(suffix=".json", delete=False) as output_file:
         output_path = Path(output_file.name)
 
-    command = build_lighthouse_command(
-        lighthouse_command=settings.lighthouse_command,
-        service_url=service_url,
-        output_path=output_path,
-    )
-
     try:
         try:
-            completed_process = command_runner(command, settings.lighthouse_timeout_seconds)
+            with BrowserEgressProxy(resolver=resolver) as egress:
+                command = build_lighthouse_command(
+                    lighthouse_command=settings.lighthouse_command,
+                    service_url=service_url,
+                    output_path=output_path,
+                    egress=egress,
+                )
+                completed_process = command_runner(command, settings.lighthouse_timeout_seconds)
         except FileNotFoundError:
             return failed_lighthouse_result(service_url, "Lighthouse CLI is not available.")
         except subprocess.TimeoutExpired:
@@ -121,8 +124,20 @@ def build_lighthouse_command(
     lighthouse_command: str,
     service_url: str,
     output_path: Path,
+    egress: BrowserEgressProxy,
 ) -> list[str]:
     base_command = shlex.split(lighthouse_command)
+    chrome_flags = [
+        "--headless=new",
+        "--disable-gpu",
+        # Chromium cannot create its sandbox under Docker's default seccomp
+        # profile (no unprivileged user namespaces) and the default 64MB
+        # /dev/shm is too small for rendering; the worker container itself is
+        # the isolation boundary.
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        *egress.browser_arguments,
+    ]
     return [
         *base_command,
         service_url,
@@ -135,11 +150,7 @@ def build_lighthouse_command(
         # Korean audit titles/display values so stored improvement guidance
         # matches the Korean UI without a translation step.
         "--locale=ko",
-        # --no-sandbox / --disable-dev-shm-usage: Chromium cannot create its
-        # sandbox under Docker's default seccomp profile (no unprivileged user
-        # namespaces) and the default 64MB /dev/shm is too small for rendering;
-        # the worker container itself is the isolation boundary.
-        "--chrome-flags=--headless=new --disable-gpu --no-sandbox --disable-dev-shm-usage",
+        f"--chrome-flags={' '.join(chrome_flags)}",
     ]
 
 

@@ -226,7 +226,7 @@ scenario run 목록을 조회합니다.
 
 scenario run 단건과 step result, console error, failed network request 목록을 조회합니다. Polling 클라이언트는 이 API를 반복 호출해 scenario 실행 상태와 step-level 결과 및 실패 근거를 확인할 수 있습니다. 웹 결과 페이지는 `/projects/{projectId}/scenarios/{scenarioId}/runs/{scenarioRunId}`에서 이 API를 사용합니다.
 
-현재 worker는 저장된 step을 Playwright 브라우저에서 순서대로 실행합니다. `navigate`, `click`, `fill`, `wait`, `assert_element_exists`, `assert_text_exists`, `assert_url`, `take_screenshot` action을 지원합니다. `navigate` 대상과 브라우저의 HTTP/HTTPS 요청 URL은 실행 전 SSRF-safe 검증을 수행합니다.
+현재 worker는 저장된 step을 Playwright 브라우저에서 순서대로 실행합니다. `navigate`, `click`, `fill`, `wait`, `assert_element_exists`, `assert_text_exists`, `assert_url`, `take_screenshot` action을 지원합니다. `navigate` 대상과 브라우저의 HTTP/HTTPS 요청 URL은 실행 전에 SSRF-safe 검증을 거치고, 브라우저가 여는 모든 연결은 연결하는 순간에 목적지 주소를 다시 검사합니다([ADR 0004](../decisions/0004-browser-egress-address-check.md)). 이동한 곳이 허용되지 않는 주소면 step은 `Navigation URL is not allowed.`로 실패합니다.
 
 `assert_element_exists`, `assert_text_exists`, `assert_url`은 한 번만 확인하지 않고, 조건이 충족될 때까지 step의 `timeout_ms`(없으면 10초) 동안 다시 확인합니다. `navigate`는 load 이벤트까지만 기다리므로, 그 뒤 클라이언트에서 그려지는 화면(하이드레이션 뒤 렌더)을 단언이 놓치지 않게 하기 위해서입니다. 조건이 이미 충족돼 있으면 즉시 통과하고, 끝내 충족되지 않으면 `timeout_ms`가 지난 뒤 실패합니다.
 

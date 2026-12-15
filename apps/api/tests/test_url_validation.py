@@ -1,8 +1,12 @@
 import pytest
 from aim_api.url_validation import (
+    AddressResolver,
+    HostResolutionError,
     ResolvedAddress,
     UrlValidationError,
     has_same_hostname,
+    resolve_host_addresses,
+    resolve_public_addresses,
     validate_service_url,
 )
 
@@ -71,6 +75,74 @@ def test_validate_service_url_rejects_mixed_public_and_private_dns_results() -> 
 def test_validate_service_url_rejects_unresolved_hostname() -> None:
     with pytest.raises(UrlValidationError):
         validate_service_url("https://example.com", resolver=empty_resolver)
+
+
+def test_resolve_public_addresses_returns_the_addresses_it_checked() -> None:
+    def two_address_resolver(hostname: str, port: int | None) -> list[ResolvedAddress]:
+        assert (hostname, port) == ("example.com", 443)
+        return [
+            ResolvedAddress(host=hostname, ip="93.184.216.34"),
+            ResolvedAddress(host=hostname, ip="2606:2800:220:1::1"),
+        ]
+
+    assert resolve_public_addresses("Example.com.", 443, resolver=two_address_resolver) == [
+        "93.184.216.34",
+        "2606:2800:220:1::1",
+    ]
+
+
+def test_resolve_public_addresses_returns_a_public_ip_literal_without_resolving() -> None:
+    def unexpected_resolver(hostname: str, port: int | None) -> list[ResolvedAddress]:
+        raise AssertionError(f"IP literal was resolved: {hostname}:{port}")
+
+    assert resolve_public_addresses("93.184.216.34", 80, resolver=unexpected_resolver) == [
+        "93.184.216.34"
+    ]
+
+
+@pytest.mark.parametrize(
+    "hostname",
+    [
+        "localhost",
+        "app.localhost",
+        "metadata.google.internal",
+        "127.0.0.1",
+        "0.0.0.0",
+        "10.0.0.1",
+        "169.254.169.254",
+        "::1",
+        "::ffff:127.0.0.1",
+        "fe80::1",
+        "fec0::1",
+    ],
+)
+def test_resolve_public_addresses_rejects_hosts_aim_must_not_reach(hostname: str) -> None:
+    with pytest.raises(UrlValidationError):
+        resolve_public_addresses(hostname, 80, resolver=public_resolver)
+
+
+@pytest.mark.parametrize("resolver", [private_resolver, mixed_resolver, empty_resolver])
+def test_resolve_public_addresses_rejects_unless_every_address_is_public(
+    resolver: AddressResolver,
+) -> None:
+    with pytest.raises(UrlValidationError):
+        resolve_public_addresses("example.com", 443, resolver=resolver)
+
+
+@pytest.mark.parametrize("hostname", ["a..b", f"{'x' * 64}.example"])
+def test_resolve_host_addresses_rejects_a_name_dns_cannot_carry(hostname: str) -> None:
+    # getaddrinfo는 이런 이름에 gaierror가 아니라 UnicodeError를 낸다.
+    with pytest.raises(HostResolutionError):
+        resolve_host_addresses(hostname, 80)
+
+
+def test_a_host_without_addresses_is_told_apart_from_one_that_is_not_public() -> None:
+    with pytest.raises(HostResolutionError):
+        resolve_public_addresses("example.com", 443, resolver=empty_resolver)
+
+    with pytest.raises(UrlValidationError) as not_public:
+        resolve_public_addresses("example.com", 443, resolver=private_resolver)
+    assert not isinstance(not_public.value, HostResolutionError)
 
 
 @pytest.mark.parametrize(

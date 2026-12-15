@@ -8,14 +8,16 @@ from uuid import UUID
 
 from aim_api.models.scenario import StepResultStatus, TestStep
 from aim_api.url_validation import UrlValidationError, validate_service_url
-from playwright.sync_api import ConsoleMessage, Request, sync_playwright
+from playwright.sync_api import Browser, ConsoleMessage, Playwright, Request, sync_playwright
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
+from aim_worker.browser_egress import DESTINATION_NOT_ALLOWED, BrowserEgressProxy
 from aim_worker.scenario_secrets import resolve_secret_references
 
 DEFAULT_STEP_TIMEOUT_MS = 10_000
 BODY_SELECTOR = "body"
 BLOCKED_URL_PLACEHOLDER = "[blocked-url]"
+NAVIGATION_NOT_ALLOWED_MESSAGE = "Navigation URL is not allowed."
 SECRET_VALUE_PATTERN = re.compile(
     r"(?i)(password|passwd|pwd|token|secret|api[_-]?key)(\s*[=:]\s*)([^\s&]+)"
 )
@@ -86,6 +88,17 @@ class ConsoleMessageProtocol(Protocol):
     def location(self) -> Mapping[str, object]: ...
 
 
+class ErrorTextRestorer(Protocol):
+    """연결 실패 문구를 원래 이유로 되돌리는 함수(BrowserEgressProxy.restore_error_text)."""
+
+    def __call__(self, text: str, url: str | None = None) -> str: ...
+
+
+def keep_error_text(text: str, url: str | None = None) -> str:
+    _ = url
+    return text
+
+
 @dataclass(frozen=True)
 class PageLinkEvidence:
     """실패 지점 페이지에 남아 있던 내부 링크(경로와 표시 문구)."""
@@ -147,7 +160,7 @@ def validate_navigation_url(url: str) -> None:
     try:
         validate_service_url(url)
     except UrlValidationError as exc:
-        raise RuntimeError("Navigation URL is not allowed.") from exc
+        raise RuntimeError(NAVIGATION_NOT_ALLOWED_MESSAGE) from exc
 
 
 def mask_secret_values(text: str) -> str:
@@ -183,19 +196,20 @@ def handle_browser_request(route: RouteProtocol, request: RequestProtocol) -> No
 def collect_console_error(
     console_errors: list[ConsoleErrorEvidence],
     message: ConsoleMessageProtocol,
+    restore_error_text: ErrorTextRestorer = keep_error_text,
 ) -> None:
     if message.type != "error":
         return
 
     location = message.location
-    source_url = location.get("url")
+    source_url = str(location["url"]) if location.get("url") else None
     line_number = location.get("lineNumber")
     column_number = location.get("columnNumber")
     console_errors.append(
         ConsoleErrorEvidence(
             level=message.type,
-            message=mask_secret_values(message.text),
-            source_url=sanitize_evidence_url(str(source_url)) if source_url else None,
+            message=mask_secret_values(restore_error_text(message.text, source_url)),
+            source_url=sanitize_evidence_url(source_url),
             line_number=line_number if isinstance(line_number, int) else None,
             column_number=column_number if isinstance(column_number, int) else None,
         )
@@ -210,6 +224,7 @@ CLIENT_ABORTED_FAILURE_TEXTS = frozenset({"net::ERR_ABORTED"})
 def collect_network_failure(
     network_failures: list[NetworkFailureEvidence],
     request: RequestProtocol,
+    restore_error_text: ErrorTextRestorer = keep_error_text,
 ) -> None:
     if request.failure in CLIENT_ABORTED_FAILURE_TEXTS:
         return
@@ -218,7 +233,9 @@ def collect_network_failure(
     failure_text = (
         "Blocked unsafe request URL."
         if sanitized_url == BLOCKED_URL_PLACEHOLDER
-        else mask_secret_values(request.failure or "Request failed.")
+        else mask_secret_values(
+            restore_error_text(request.failure or "Request failed.", request.url)
+        )
     )
     network_failures.append(
         NetworkFailureEvidence(
@@ -439,11 +456,18 @@ def skipped_step_result(*, step: TestStep) -> ExecutedStepResult:
     )
 
 
+def step_error_message(error: Exception, restore_error_text: ErrorTextRestorer) -> str:
+    message = restore_error_text(str(error)) or "Scenario step failed."
+    # 이동한 곳이 막혔으면, 처음부터 막힌 주소로 이동하려 한 것과 같은 문구로 알린다.
+    return NAVIGATION_NOT_ALLOWED_MESSAGE if DESTINATION_NOT_ALLOWED in message else message
+
+
 def execute_steps_on_page(
     *,
     page: PageProtocol,
     steps: Sequence[TestStep],
     step_executor: Callable[[PageProtocol, TestStep], None] = execute_step,
+    restore_error_text: ErrorTextRestorer = keep_error_text,
 ) -> ScenarioExecutionResult:
     step_results: list[ExecutedStepResult] = []
     first_critical_failure: str | None = None
@@ -460,7 +484,7 @@ def execute_steps_on_page(
             step_executor(page, step)
         except Exception as exc:
             finished_at = datetime.now(UTC)
-            error_message = str(exc) or "Scenario step failed."
+            error_message = step_error_message(exc, restore_error_text)
             failure_screenshot = capture_failure_screenshot(page)
             page_links = tuple(capture_page_links(page))
             step_results.append(
@@ -495,30 +519,45 @@ def execute_steps_on_page(
     )
 
 
+def launch_browser(playwright: Playwright, egress: BrowserEgressProxy) -> Browser:
+    """시나리오용 브라우저를 띄운다. 이 브라우저는 egress를 거쳐서만 연결한다."""
+    return playwright.chromium.launch(
+        headless=True,
+        args=[
+            # Same container constraint as the Lighthouse chrome-flags: Chromium's
+            # sandbox cannot start under Docker's default seccomp profile.
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            *egress.browser_arguments,
+        ],
+    )
+
+
 def run_playwright_scenario(steps: Sequence[TestStep]) -> ScenarioExecutionResult:
-    with sync_playwright() as playwright:
-        # Same container constraint as the Lighthouse chrome-flags: Chromium's
-        # sandbox cannot start under Docker's default seccomp profile.
-        browser = playwright.chromium.launch(
-            headless=True,
-            args=["--no-sandbox", "--disable-dev-shm-usage"],
-        )
+    with BrowserEgressProxy() as egress, sync_playwright() as playwright:
+        browser = launch_browser(playwright, egress)
         try:
             context = browser.new_context()
+            # 연결할 주소는 egress가 검사한다. 여기서는 연결 전에 URL만 보고 거를 수 있는
+            # 요청을 끊는다(자격 증명이 든 URL 등).
             context.route("**/*", handle_browser_request)
             page = context.new_page()
             console_errors: list[ConsoleErrorEvidence] = []
             network_failures: list[NetworkFailureEvidence] = []
 
             def on_console_message(message: ConsoleMessage) -> None:
-                collect_console_error(console_errors, message)
+                collect_console_error(console_errors, message, egress.restore_error_text)
 
             def on_request_failed(request: Request) -> None:
-                collect_network_failure(network_failures, request)
+                collect_network_failure(network_failures, request, egress.restore_error_text)
 
             page.on("console", on_console_message)
             page.on("requestfailed", on_request_failed)
-            execution_result = execute_steps_on_page(page=page, steps=steps)
+            execution_result = execute_steps_on_page(
+                page=page,
+                steps=steps,
+                restore_error_text=egress.restore_error_text,
+            )
             return ScenarioExecutionResult(
                 is_successful=execution_result.is_successful,
                 failure_reason=execution_result.failure_reason,

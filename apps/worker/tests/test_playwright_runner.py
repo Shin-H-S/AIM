@@ -1,3 +1,4 @@
+import contextlib
 from collections.abc import Callable
 from typing import Literal
 from uuid import uuid4
@@ -7,6 +8,7 @@ from aim_api.models.scenario import StepResultStatus, TestStep
 from aim_api.url_validation import UrlValidationError
 from aim_worker import playwright_runner
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+from socks_client import browser_can_reach
 
 
 class FakeLocator:
@@ -438,6 +440,174 @@ def test_collect_network_failure_hides_unsafe_url(monkeypatch: pytest.MonkeyPatc
     assert len(network_failures) == 1
     assert network_failures[0].request_url == playwright_runner.BLOCKED_URL_PLACEHOLDER
     assert network_failures[0].failure_text == "Blocked unsafe request URL."
+
+
+def test_evidence_tells_why_a_connection_failed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(playwright_runner, "validate_service_url", lambda _: None)
+    console_errors: list[playwright_runner.ConsoleErrorEvidence] = []
+    network_failures: list[playwright_runner.NetworkFailureEvidence] = []
+
+    def name_the_url(text: str, url: str | None = None) -> str:
+        return f"{text} ({url})"
+
+    playwright_runner.collect_console_error(
+        console_errors,
+        FakeConsoleMessage(
+            message_type="error",
+            text="Failed to load resource",
+            location={"url": "https://example.com/app.js"},
+        ),
+        name_the_url,
+    )
+    playwright_runner.collect_network_failure(
+        network_failures,
+        FakeRequest("https://example.com/api", failure="failed"),
+        name_the_url,
+    )
+
+    assert console_errors[0].message == "Failed to load resource (https://example.com/app.js)"
+    assert network_failures[0].failure_text == "failed (https://example.com/api)"
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        (
+            "net::ERR_CONNECTION_REFUSED",
+            "Page.goto: net::ERR_CONNECTION_REFUSED at https://example.com",
+        ),
+        # 이동한 곳이 막혔으면, 처음부터 막힌 주소로 이동하려 한 것과 같은 문구로 알린다.
+        ("net::ERR_BLOCKED_BY_CLIENT", "Navigation URL is not allowed."),
+    ],
+)
+def test_failed_navigation_tells_why_the_connection_failed(
+    monkeypatch: pytest.MonkeyPatch,
+    reason: str,
+    expected: str,
+) -> None:
+    monkeypatch.setattr(playwright_runner, "validate_service_url", lambda _: None)
+
+    class UnreachablePage(FakePage):
+        def goto(
+            self,
+            url: str,
+            *,
+            wait_until: Literal["commit", "domcontentloaded", "load", "networkidle"] | None,
+            timeout: float | None,
+        ) -> object:
+            raise RuntimeError(f"Page.goto: PROXY_ERROR at {url}")
+
+    result = playwright_runner.execute_steps_on_page(
+        page=UnreachablePage(),
+        steps=[make_step(order=1, action="navigate", target="https://example.com")],
+        restore_error_text=lambda text, url=None: text.replace("PROXY_ERROR", reason),
+    )
+
+    assert result.failure_reason == expected
+    assert result.step_results[0].error_message == expected
+
+
+class RedirectedPage(FakePage):
+    """주소를 열었더니 갈 수 없는 곳으로 리다이렉트된 페이지. 연결은 Chrome처럼 프록시에 맡긴다."""
+
+    def __init__(self, browser_arguments: list[str], redirect_host: str) -> None:
+        super().__init__()
+        self._browser_arguments = browser_arguments
+        self._redirect_host = redirect_host
+        self._listeners: dict[str, Callable[[object], None]] = {}
+
+    def on(self, event: str, listener: Callable[[object], None]) -> None:
+        self._listeners[event] = listener
+
+    def goto(
+        self,
+        url: str,
+        *,
+        wait_until: Literal["commit", "domcontentloaded", "load", "networkidle"] | None,
+        timeout: float | None,
+    ) -> object:
+        assert browser_can_reach(self._browser_arguments, self._redirect_host) is False
+        # 프록시가 왜 거절했는지 Chrome은 모른다. 어디에나 이 문구만 남긴다.
+        error = "net::ERR_SOCKS_CONNECTION_FAILED"
+        self._listeners["requestfailed"](FakeRequest(url, failure=error))
+        self._listeners["console"](
+            FakeConsoleMessage(
+                message_type="error",
+                text=f"Failed to load resource: {error}",
+                location={"url": url},
+            )
+        )
+        raise RuntimeError(f"Page.goto: {error} at {url}")
+
+
+class FakeBrowser:
+    """페이지 하나를 여는 브라우저이자 그 컨텍스트."""
+
+    def __init__(self, page: FakePage) -> None:
+        self._page = page
+        self.routes: dict[str, object] = {}
+
+    def new_context(self) -> "FakeBrowser":
+        return self
+
+    def route(self, pattern: str, handler: object) -> None:
+        self.routes[pattern] = handler
+
+    def new_page(self) -> FakePage:
+        return self._page
+
+    def close(self) -> None:
+        pass
+
+
+@pytest.mark.parametrize(
+    ("redirect_host", "expected_step_error", "expected_reason"),
+    [
+        ("169.254.169.254", "Navigation URL is not allowed.", "net::ERR_BLOCKED_BY_CLIENT"),
+        # 실제 해석기로 본다. 이런 이름은 질의가 나가기 전에 실패한다.
+        (
+            "a..b",
+            "Page.goto: net::ERR_NAME_NOT_RESOLVED at https://example.com/start",
+            "net::ERR_NAME_NOT_RESOLVED",
+        ),
+    ],
+)
+def test_scenario_does_not_follow_a_redirect_it_must_not_or_cannot(
+    monkeypatch: pytest.MonkeyPatch,
+    redirect_host: str,
+    expected_step_error: str,
+    expected_reason: str,
+) -> None:
+    browsers: list[FakeBrowser] = []
+
+    class FakeChromium:
+        def launch(self, *, headless: bool, args: list[str]) -> FakeBrowser:
+            assert headless is True
+            browsers.append(FakeBrowser(RedirectedPage(args, redirect_host)))
+            return browsers[-1]
+
+    class FakePlaywright:
+        chromium = FakeChromium()
+
+    monkeypatch.setattr(
+        playwright_runner,
+        "sync_playwright",
+        lambda: contextlib.nullcontext(FakePlaywright()),
+    )
+    monkeypatch.setattr(playwright_runner, "validate_service_url", lambda _: None)
+
+    result = playwright_runner.run_playwright_scenario(
+        [make_step(order=1, action="navigate", target="https://example.com/start")]
+    )
+
+    assert result.failure_reason == expected_step_error
+    assert [failure.failure_text for failure in result.network_failures] == [expected_reason]
+    assert [error.message for error in result.console_errors] == [
+        f"Failed to load resource: {expected_reason}"
+    ]
+    assert [browser.routes for browser in browsers] == [
+        {"**/*": playwright_runner.handle_browser_request}
+    ]
 
 
 def test_collect_network_failure_ignores_client_aborted_requests(

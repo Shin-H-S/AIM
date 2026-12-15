@@ -9,6 +9,10 @@ class UrlValidationError(Exception):
     """Raised when a user-provided service URL is unsafe to store or scan."""
 
 
+class HostResolutionError(UrlValidationError):
+    """The host has no address at all, as opposed to one that AIM must not reach."""
+
+
 @dataclass(frozen=True)
 class ResolvedAddress:
     host: str
@@ -64,27 +68,44 @@ def validate_service_url(
     if hostname is None:
         raise UrlValidationError("Service URL must include a hostname.")
 
-    normalized_hostname = normalize_hostname(hostname)
-    if is_blocked_hostname(normalized_hostname):
-        raise UrlValidationError("Service URL host is not allowed.")
-
     try:
         port = parsed_url.port
     except ValueError as exc:
         raise UrlValidationError("Service URL port is invalid.") from exc
 
+    resolve_public_addresses(hostname, port, resolver=resolver)
+
+
+def resolve_public_addresses(
+    hostname: str,
+    port: int | None,
+    *,
+    resolver: AddressResolver | None = None,
+) -> list[str]:
+    """Resolve a host to its addresses, refusing it unless every one is public.
+
+    A caller that opens the connection itself must connect to one of the
+    returned addresses. Resolving the name a second time can give a different
+    answer from the one that was checked here.
+    """
+    normalized_hostname = normalize_hostname(hostname)
+    if is_blocked_hostname(normalized_hostname):
+        raise UrlValidationError("Service URL host is not allowed.")
+
     direct_ip = parse_ip_address(normalized_hostname)
     if direct_ip is not None:
         validate_public_ip(str(direct_ip))
-        return
+        return [str(direct_ip)]
 
     resolve_addresses = resolver or resolve_host_addresses
-    addresses = list(resolve_addresses(normalized_hostname, port))
+    addresses = [address.ip for address in resolve_addresses(normalized_hostname, port)]
     if not addresses:
-        raise UrlValidationError("Service URL host could not be resolved.")
+        raise HostResolutionError("Service URL host could not be resolved.")
 
     for address in addresses:
-        validate_public_ip(address.ip)
+        validate_public_ip(address)
+
+    return addresses
 
 
 def normalize_hostname(hostname: str) -> str:
@@ -148,6 +169,8 @@ def validate_public_ip(value: str) -> None:
         or address.is_multicast
         or address.is_reserved
         or address.is_unspecified
+        # fec0::/10, the private range that fc00::/7 replaced. Python calls it global.
+        or (isinstance(address, IPv6Address) and address.is_site_local)
     ):
         raise UrlValidationError("Service URL resolved to a non-public address.")
 
@@ -162,8 +185,9 @@ def resolve_host_addresses(hostname: str, port: int | None) -> list[ResolvedAddr
             port,
             type=socket.SOCK_STREAM,
         )
-    except socket.gaierror as exc:
-        raise UrlValidationError("Service URL host could not be resolved.") from exc
+    except (socket.gaierror, UnicodeError) as exc:
+        # UnicodeError: a label that is empty or longer than DNS can carry.
+        raise HostResolutionError("Service URL host could not be resolved.") from exc
 
     resolved_addresses: list[ResolvedAddress] = []
     seen_ips: set[str] = set()

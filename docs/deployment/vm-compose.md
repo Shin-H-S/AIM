@@ -270,8 +270,10 @@ API·워커 Dockerfile은 "덜 바뀌는 것이 위" 순서를 지킵니다: 실
 
 GitHub Actions의 `Deploy tooling` 워크플로가 운영과 같은 arm64에서 두 이미지를 빌드해
 이 순서(소스 변경 시 다시 만들어지는 레이어 64MB 이하), 실행 계정과 쓰기 권한, 앱
-import와 마이그레이션 head, 워커의 Chromium·Lighthouse 실행을 확인합니다. Dockerfile,
-잠금 파일, 배포 스크립트가 바뀐 push에서만 돕니다. 빌드나 점검이 실패하면 그 이유(빌드
+import와 마이그레이션 head, 워커의 Chromium·Lighthouse 실행과 두 브라우저가 주소 검사를
+거쳐서만 연결하는지([ADR 0004](../decisions/0004-browser-egress-address-check.md))를
+확인합니다. Dockerfile, 잠금 파일, 배포 스크립트, 브라우저를 띄우는 코드가 바뀐 push에서만
+돕니다. 빌드나 점검이 실패하면 그 이유(빌드
 출력의 끝부분, 실패한 점검의 출력)가 실행 요약에 주석으로 남으므로, 작업 로그를 열지
 않아도 원인을 볼 수 있습니다.
 

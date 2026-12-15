@@ -5,6 +5,7 @@ from pathlib import Path
 
 from aim_api.url_validation import ResolvedAddress
 from aim_worker.lighthouse import extract_top_audits, run_lighthouse_scan
+from socks_client import browser_can_reach
 
 
 def public_resolver(hostname: str, port: int | None) -> list[ResolvedAddress]:
@@ -127,6 +128,23 @@ def test_run_lighthouse_scan_parses_mobile_lighthouse_output() -> None:
     assert "--form-factor=mobile" in captured_command
     assert "--only-categories=performance,accessibility,best-practices,seo" in captured_command
     assert "--locale=ko" in captured_command
+
+
+def test_lighthouse_browser_connects_only_through_the_address_check() -> None:
+    reachable: list[bool] = []
+
+    def runner(command: Sequence[str], timeout_seconds: int) -> subprocess.CompletedProcess[str]:
+        _ = timeout_seconds
+        chrome_flags = next(item for item in command if item.startswith("--chrome-flags="))
+        browser_arguments = chrome_flags.removeprefix("--chrome-flags=").split(" ")
+        reachable.append(browser_can_reach(browser_arguments, "169.254.169.254"))
+        write_lighthouse_payload(get_output_path(command))
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    result = run_lighthouse_scan("https://example.com", resolver=public_resolver, runner=runner)
+
+    assert result.is_successful is True
+    assert reachable == [False]
 
 
 def test_run_lighthouse_scan_rejects_unsafe_url_before_running_cli() -> None:

@@ -32,6 +32,11 @@ dev = [
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.build]
+# 평가 코드(apps/worker/evals)는 개발 환경에서만 import된다. 아래 wheel에는 들지 않고,
+# 이미지에도 src만 복사되므로 운영에는 실리지 않는다.
+dev-mode-dirs = ["apps/api/src", "apps/worker/src", "apps/worker/evals"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["apps/api/src/aim_api", "apps/worker/src/aim_worker"]
 
@@ -51,7 +56,7 @@ exclude_also = [
 
 [tool.pytest.ini_options]
 addopts = "-ra"
-pythonpath = ["apps/api/src", "apps/worker/src"]
+pythonpath = ["apps/api/src", "apps/worker/src", "apps/worker/evals"]
 testpaths = ["apps/api/tests", "apps/worker/tests"]
 
 [tool.ruff]
@@ -64,7 +69,13 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["apps/api/src", "apps/api/tests", "apps/worker/src", "apps/worker/tests"]
+files = [
+    "apps/api/src",
+    "apps/api/tests",
+    "apps/worker/src",
+    "apps/worker/tests",
+    "apps/worker/evals",
+]
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]

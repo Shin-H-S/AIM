@@ -6,9 +6,8 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 from urllib.parse import urljoin
 
-from aim_api.url_validation import has_same_hostname
 from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import JSHandle, Page, Request, Response
+from playwright.sync_api import JSHandle, Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from pydantic import BaseModel, ValidationError
 
@@ -27,6 +26,7 @@ from aim_worker.scenario_drafting.page_summary import (
     selector_candidates,
 )
 from aim_worker.scenario_drafting.request_guard import RequestGuard, blame_clicks
+from aim_worker.scenario_drafting.screen_watch import PageFailure, ScreenWatch
 from aim_worker.scenario_drafting.steps import one_line_error
 
 # 화면이 이미 자리 잡은 뒤에 누르므로, 이만큼 기다려 안 눌리면 가려졌거나 사라진 것이다.
@@ -36,8 +36,6 @@ READ_ATTEMPTS = 3
 READ_TIMEOUT_MS = 5_000
 # 쪽이 죽었다는 소식은 실패한 호출보다 늦게 온다.
 DEATH_NOTICE_MS = 100
-LOWEST_ERROR_STATUS = 400
-BROWSER_ERROR_PAGE = "chrome-error:"
 
 READ_PAGE_SCRIPT = """() => {
   const INPUT_BUTTONS = ['submit', 'image', 'button', 'reset']
@@ -103,13 +101,6 @@ IS_ONLY_MATCH_SCRIPT = """(found, [nodes, position]) =>
   found.length === 1 && nodes[position].contains(found[0])"""
 
 
-class PageFailure(BaseModel, frozen=True):
-    """요약할 화면을 얻지 못했다."""
-
-    reason: Literal["unreachable", "error_status", "left_host", "not_clicked"]
-    detail: str
-
-
 class ClickResult(BaseModel, frozen=True):
     page: PageSummary | PageFailure
     is_safe: bool  # 누른 탓에 막힌 요청이 없었는가
@@ -162,23 +153,22 @@ class SiteExplorer:
         self._restore_error_text = restore_error_text
         self._settle_ms = settle_ms
         self._observations: list[_Observation] = []
-        self._status: int | None = None  # 본 화면의 이동이 마지막으로 받은 응답
-        self._failed_navigation = ""
+        self._screen = ScreenWatch(
+            page, service_url=service_url, restore_error_text=restore_error_text
+        )
         self._has_crashed = False
-        page.on("response", self._on_response)
-        page.on("requestfailed", self._on_request_failed)
         page.on("crash", self._on_crash)
 
     def open(self, path: str) -> PageSummary | PageFailure:
         self._begin_observation()
-        self._status = None
+        self._screen.forget_status()
         try:
             self._page.goto(
                 urljoin(self._service_url, path), wait_until="load", timeout=DEFAULT_STEP_TIMEOUT_MS
             )
         except PlaywrightError as error:
             self._raise_if_dead(error)
-            return self._status_failure() or self._failure("unreachable", error)
+            return self._screen.status_failure() or self._failure("unreachable", error)
         return self._observe()
 
     def click(self, selector: str) -> ClickResult:
@@ -230,22 +220,11 @@ class SiteExplorer:
         return PageFailure(reason="unreachable", detail="The page kept changing while being read.")
 
     def _failure_on_screen(self) -> PageFailure | None:
-        if failure := self._status_failure():
-            return failure
-        if self._page.url.startswith(BROWSER_ERROR_PAGE):
-            return PageFailure(reason="unreachable", detail=self._failed_navigation)
-        if not has_same_hostname(self._page.url, self._service_url):
-            # 다른 사이트의 화면은 쓰지 않고 바로 떠난다.
+        failure = self._screen.failure()
+        if failure is not None and failure.reason == "left_host":
+            # 다른 사이트에는 머물지 않는다.
             self._page.goto("about:blank")
-            return PageFailure(
-                reason="left_host", detail="The site redirected to a different host."
-            )
-        return None
-
-    def _status_failure(self) -> PageFailure | None:
-        if self._status is None or self._status < LOWEST_ERROR_STATUS:
-            return None
-        return PageFailure(reason="error_status", detail=f"HTTP {self._status}")
+        return failure
 
     def _summarise(self) -> PageSummary:
         # evaluate에는 제한 시간이 없어, 스크립트가 끝없이 도는 쪽에서는 돌아오지 않는다.
@@ -299,17 +278,6 @@ class SiteExplorer:
             self._page.wait_for_timeout(DEATH_NOTICE_MS)
         if self._has_crashed or self._page.is_closed():
             raise error
-
-    def _on_response(self, response: Response) -> None:
-        if self._is_page_navigation(response.request):
-            self._status = response.status
-
-    def _on_request_failed(self, request: Request) -> None:
-        if self._is_page_navigation(request):
-            self._failed_navigation = self._restore_error_text(request.failure or "", request.url)
-
-    def _is_page_navigation(self, request: Request) -> bool:
-        return request.is_navigation_request() and request.frame == self._page.main_frame
 
     def _on_crash(self, page: Page) -> None:
         self._has_crashed = True

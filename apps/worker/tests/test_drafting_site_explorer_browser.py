@@ -7,8 +7,9 @@ from dataclasses import dataclass
 import pytest
 from aim_worker.scenario_drafting.page_summary import PageSummary
 from aim_worker.scenario_drafting.request_guard import open_guarded_page
-from aim_worker.scenario_drafting.site_explorer import PageFailure, SiteExplorer
-from drafting_browser import RunningSite, running_site
+from aim_worker.scenario_drafting.screen_watch import PageFailure
+from aim_worker.scenario_drafting.site_explorer import SiteExplorer
+from drafting_browser import RunningSite, running_site, small_site
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
 from scenario_drafting_eval.fake_site import Block, FakeSite, SitePage
@@ -46,18 +47,6 @@ def visiting(site: FakeSite, *, settle_ms: int = 300) -> Iterator[Visit]:
             settle_ms=settle_ms,
         )
         yield Visit(running, page, explorer)
-
-
-def small_site(*pages: SitePage, page_script: str = "") -> FakeSite:
-    return FakeSite(
-        site_id="seen-1",
-        site_type="seen",
-        host="seen.example",
-        pages=pages,
-        endpoints=(),
-        reference=(),
-        page_script=page_script,
-    )
 
 
 @pytest.mark.parametrize("site_type", SITE_TYPES)
@@ -246,6 +235,17 @@ def test_an_element_that_is_gone_is_reported() -> None:
     assert isinstance(result.page, PageFailure)
     assert result.page.reason == "not_clicked"
     assert result.page.detail == "Locator.click: Timeout 5000ms exceeded."
+
+
+def test_a_dead_server_is_not_blamed_on_the_last_answer() -> None:
+    with visiting(build_site("landing", 1)) as visit:
+        missing = visit.explorer.open("/missing")
+        visit.running.server.close()
+        dead = visit.explorer.open("/")
+
+    assert isinstance(missing, PageFailure)
+    assert isinstance(dead, PageFailure)
+    assert (missing.reason, dead.reason) == ("error_status", "unreachable")
 
 
 def test_a_link_into_a_dead_server_says_why() -> None:

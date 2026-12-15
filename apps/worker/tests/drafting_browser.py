@@ -12,7 +12,7 @@ from aim_worker.scenario_drafting.request_guard import (
     open_guarded_page,
 )
 from playwright.sync_api import Browser, Page, sync_playwright
-from scenario_drafting_eval.fake_site import FakeSite
+from scenario_drafting_eval.fake_site import FakeSite, SitePage
 from scenario_drafting_eval.site_server import SiteServer
 
 
@@ -25,6 +25,19 @@ class RunningSite:
 
     def open_guarded(self) -> tuple[Page, RequestGuard]:
         return open_guarded_page(self.browser, service_url=self.site.service_url)
+
+
+def small_site(*pages: SitePage, page_script: str = "") -> FakeSite:
+    """시험 하나에만 쓰는 작은 사이트."""
+    return FakeSite(
+        site_id="small-1",
+        site_type="small",
+        host="small.example",
+        pages=pages,
+        endpoints=(),
+        reference=(),
+        page_script=page_script,
+    )
 
 
 @contextlib.contextmanager

@@ -87,6 +87,8 @@ def run(
         ((open_page("/"),) * 30, EndReason.TOOL_CALL_LIMIT),
         ((ModelStoppedError(EndReason.MODEL_REFUSED),), EndReason.MODEL_REFUSED),
         ((ModelStoppedError(EndReason.MODEL_TRUNCATED),), EndReason.MODEL_TRUNCATED),
+        # 정책은 남은 시간을 모두 주고 모델을 기다린다. 그 안에 답이 없으면 시간이 다한 것이다.
+        ((TimeoutError("The model did not answer in time."),), EndReason.TIME_LIMIT),
         ((RuntimeError("the model answered nonsense"),), EndReason.ERROR),
         ((click("1-2"),), EndReason.ERROR),
     ],

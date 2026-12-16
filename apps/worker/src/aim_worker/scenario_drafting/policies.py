@@ -24,8 +24,6 @@ from aim_worker.scenario_drafting.toolbox import (
     ToolResult,
 )
 
-LLM_TIMEOUT_SECONDS = 90
-
 GUIDE = f"""당신은 웹 서비스의 QA 엔지니어입니다. 배포할 때마다 실제 브라우저로 돌려 볼 시나리오의
 초안을 만듭니다. 시나리오가 실패하면 개발자는 서비스가 깨졌다고 보고 바로 확인하러 갑니다.
 
@@ -198,7 +196,7 @@ class FixedPolicy:
         reply = self._model.write_drafts(
             system=self._system_prompt,
             messages=messages,
-            timeout_seconds=min(LLM_TIMEOUT_SECONDS, self._seconds_left),
+            timeout_seconds=self._seconds_left,
         )
         self.llm_calls.append(reply.call)
         _check_stop_reason(reply.call)
@@ -230,7 +228,7 @@ class ExplorationPolicy:
             system=self._system_prompt,
             tools=TOOL_DEFINITIONS,
             messages=self._messages,
-            timeout_seconds=min(LLM_TIMEOUT_SECONDS, seconds_left),
+            timeout_seconds=seconds_left,
         )
         self.llm_calls.append(reply.call)
         _check_stop_reason(reply.call)

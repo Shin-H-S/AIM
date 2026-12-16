@@ -154,12 +154,13 @@ def test_other_stops_are_errors(reply: ModelReply) -> None:
         policy_with(FakeToolModel(reply)).next_call(HOME, seconds_left=200)
 
 
-@pytest.mark.parametrize(("seconds_left", "timeout"), [(200, 90), (12, 12)])
-def test_timeout_is_capped(seconds_left: float, timeout: float) -> None:
-    model = FakeToolModel(said(FINISH))
-    policy_with(model).next_call(HOME, seconds_left=seconds_left)
+def test_the_model_gets_all_the_time_that_is_left() -> None:
+    model = FakeToolModel(said(OPEN), said(FINISH))
+    policy = policy_with(model)
+    policy.next_call(HOME, seconds_left=200)
+    policy.next_call(SEEN, seconds_left=12)
 
-    assert model.timeouts == [timeout]
+    assert model.timeouts == [200, 12]
 
 
 def test_definitions_match_the_toolbox() -> None:

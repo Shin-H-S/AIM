@@ -204,19 +204,12 @@ def test_proposals_survive_a_refused_second_call() -> None:
     assert [proposal.name for proposal in result.proposals] == ["첫 화면"]
 
 
-@pytest.mark.parametrize(("seconds_left", "timeout"), [(200, 90), (12, 12)])
-def test_timeout_is_capped(seconds_left: float, timeout: float) -> None:
-    model = FakeDraftModel(reply())
-    run(model, seconds_left=lambda: seconds_left)
-
-    assert model.timeouts == [timeout]
-
-
-def test_timeout_follows_the_clock() -> None:
+def test_the_model_gets_all_the_time_that_is_left() -> None:
+    # 모델은 초안을 한꺼번에 쓰느라 1분을 넘기기도 한다. 더 짧게 끊으면 느린 답이 오류가 된다.
     model, explorer = FakeDraftModel(reply()), FakeExplorer(HOME, *PAGES)
-    run(model, explorer=explorer, seconds_left=lambda: 80 - 10 * len(explorer.asked))
+    run(model, explorer=explorer, seconds_left=lambda: 240 - 10 * len(explorer.asked))
 
-    assert model.timeouts == [20]
+    assert model.timeouts == [180]
 
 
 def test_links_are_judged_by_every_name_they_have() -> None:

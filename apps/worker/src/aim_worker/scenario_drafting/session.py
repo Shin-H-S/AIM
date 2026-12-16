@@ -67,7 +67,10 @@ class Policy(Protocol):
     def llm_calls(self) -> Sequence[LlmCall]: ...
 
     def next_call(self, previous: ToolResult, *, seconds_left: float) -> ToolCall | None:
-        """앞 도구의 결과를 보고 정한다. 더 할 일이 없으면 None이다."""
+        """앞 도구의 결과를 보고 정한다. 더 할 일이 없으면 None이다.
+
+        남은 시간 안에 정하지 못하면 TimeoutError를 낸다.
+        """
 
 
 class TraceEntry(BaseModel, frozen=True):
@@ -193,6 +196,8 @@ def run_session(
         end_reason = drive()
     except ModelStoppedError as stopped:
         end_reason = stopped.reason
+    except TimeoutError:
+        end_reason = EndReason.TIME_LIMIT
     except Exception as failure:
         end_reason, error = EndReason.ERROR, _record_failure(failure)
     return SessionResult(

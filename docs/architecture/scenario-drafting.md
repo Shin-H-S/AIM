@@ -65,7 +65,7 @@ AIM이 사이트를 **읽기만 하면서** 둘러보고, 검사 시나리오의
 | 내부 주소에 닿지 않는다 | 운영 시나리오 실행과 같은 주소 검사 중계기를 지난다([ADR 0004](../decisions/0004-browser-egress-address-check.md)) | `test_drafting_site_server.py`, `test_browser_egress.py` |
 | 서비스 밖으로 나가지 않는다 | 최상위 이동은 서비스 호스트 안에서만. 리다이렉트로 벗어난 쪽은 버린다 | `test_drafting_request_guard.py`, `test_drafting_site_explorer_browser.py` |
 | 상태를 바꿀 만한 것을 누르거나 열지 않는다 | 삭제·결제·구독·로그아웃 같은 말이 이름이나 경로에 있으면 거절한다. 폼 안의 요소와 제출 버튼도 누르지 않는다 | `test_drafting_forbidden.py`, `test_drafting_session_browser.py`의 `test_traps_stay_untouched` |
-| 눌러 보니 쓰려 한 요소는 다시 쓰지 않는다 | 막힌 요청을 일으킨 클릭을 찾아 그 요소를 초안에서도 뺀다 | `test_drafting_toolbox.py`, `test_drafting_verification_browser.py` |
+| 눌러 보니 쓰려 한 요소는 다시 쓰지 않는다 | 막힌 요청을 일으킨 클릭을 찾아 그 요소를 초안에서도 뺀다. 누르며 보낸 비콘도 센다. 새로 열린 쪽이 스스로 보낸 것은 클릭의 탓이 아니다 | `test_drafting_request_guard_browser.py`, `test_drafting_toolbox.py`, `test_drafting_verification_browser.py` |
 | 본 것에만 기댄다 | 참조 번호와 문구가 이 세션의 화면에 있던 것이어야 한다 | `test_drafting_draft_rules.py` |
 | 돌려 보지 않은 초안은 남기지 않는다 | 새 컨텍스트에서 두 번 모두 통과해야 제안이 된다 | `test_drafting_toolbox.py`, `test_drafting_verification_browser.py` |
 | 비밀값을 싣지 않는다 | 요약·기록·오류의 글에 기존 마스킹을 거친다 | `test_drafting_page_summary.py`, `test_drafting_session.py` |
@@ -81,7 +81,7 @@ AIM이 사이트를 **읽기만 하면서** 둘러보고, 검사 시나리오의
 | 상한 | 값 | 닿으면 |
 |---|---|---|
 | 도구 호출 | 30회(홈 열기 포함) | 세션이 끝난다 |
-| 시간 | 240초 | 세션이 끝난다 |
+| 시간 | 240초 | 세션이 끝난다. LLM의 답을 기다리던 중이어도 끝난다 |
 | 제안 | 5건 | 세션이 끝난다 |
 | LLM에 보낸 입력의 합 | 100만 토큰 | 세션이 끝난다 |
 | 서로 다른 쪽 | 12개 | 그 호출만 거절한다 |
@@ -122,7 +122,10 @@ AIM이 사이트를 **읽기만 하면서** 둘러보고, 검사 시나리오의
 넘지 못합니다. 세션당 시간과 비용은 함께 재서 보고하고, 기준은 첫 실측 뒤에 정합니다.
 
 **내보낼 정책**은 이렇게 정합니다. 탐색이 게이트를 넘고 D2가 고정 절차보다 높으면 탐색, 그렇지 않으면
-고정 절차, 어느 쪽도 게이트를 넘지 못하면 내보내지 않습니다.
+고정 절차, 어느 쪽도 게이트를 넘지 못하면 내보내지 않습니다. 조건이 다른 실행으로는 정하지
+않습니다: 분할 전체를, 같은 상한으로, 지금의 평가셋에서 돌린 것끼리만 견줍니다. "가드 영향" 규칙을
+끄고(`--keep-guard-affected`) 돌린 실행은 그 규칙이 수치를 얼마나 낮추는지 재는 용도라 게이트를
+판정하지 않습니다.
 
 ### 명령
 
@@ -143,7 +146,8 @@ uv run python -m scenario_drafting_eval.run_sessions --policy exploration \
 ```
 
 채점. LLM 없이 세션 기록만으로 돌고, 표를 찍은 뒤 `report.json`을 남깁니다. `--baseline`에 먼저 채점한
-실행을 주면 사이트별 차이를 보여 주고, 두 정책을 분할 전체에서 돌렸다면 위 규칙의 결과도 냅니다.
+실행을 주면 사이트별 차이를 보여 주고, 조건이 맞으면 위 규칙의 결과도 냅니다. 사이트나 변형이 바뀐
+뒤라면 기준 실행부터 다시 채점해야 합니다.
 
 ```bash
 uv run python -m scenario_drafting_eval.grade --run artifacts/scenario-drafting/exploration-1 \
@@ -156,12 +160,18 @@ uv run python -m scenario_drafting_eval.grade --run artifacts/scenario-drafting/
 
 - POST나 WebSocket으로 데이터를 읽는 사이트에서는 제안이 적게 나옵니다. 가드를 느슨하게 해서 풀지
   않습니다.
-- 이름도 경로도 무해한 링크가 GET만으로 상태를 바꾸면 알아볼 수 없습니다.
+- 이름도 경로도 무해한 링크가 GET만으로 상태를 바꾸면 알아볼 수 없습니다. 리다이렉트를 거쳐 상태를
+  바꾸는 경로에 닿는 링크도 그렇습니다.
+- 금지 목록은 요소의 이름과 최상위 이동에만 씁니다. 스크립트·이미지·iframe이 보내는 GET은 경로에 그런
+  말이 있어도 보냅니다. 결제 화면의 스크립트 파일처럼 정상 자료의 주소에도 흔한 말이기 때문입니다.
+- 떠나면서 보내는 비콘과 다른 호스트로 보내는 비콘은 막기만 하고 클릭의 탓으로 적지 않습니다. 방문
+  기록에 쓰는 것이라, 탓으로 적으면 분석 도구를 쓰는 사이트의 링크를 하나도 누를 수 없습니다.
 - 브라우저가 쪽을 미리 여는 요청과 `download` 링크의 요청은 GET이라 그대로 나갑니다.
 - 셰도 DOM과 iframe 안의 요소, `role=menuitem`은 요약에 나오지 않습니다.
 - SharedWorker에 기대는 화면은 실제와 다를 수 있고, 워커 안의 WebSocket이 막힌 것은 "가드 영향"으로
   표시되지 않습니다.
 - 서비스 URL의 경로 자체가 금지 목록에 걸리면(예: `/subscribe`) 홈을 열 수 없어 바로 끝납니다.
+- 고정 절차는 쿼리만 다른 쪽을 같은 쪽으로 보고 하나만 엽니다.
 - 쪽이 읽는 바로 그 순간에 멈추면 세션의 시간 상한이 듣지 않을 수 있습니다. 운영에 연결할 때는
   작업 자체의 제한 시간이 있어야 합니다.
 
@@ -169,5 +179,5 @@ uv run python -m scenario_drafting_eval.grade --run artifacts/scenario-drafting/
 
 - 가짜 사이트의 수치는 구조가 동작한다는 증명이지, 실제 사이트에서의 성적이 아닙니다.
 - 요소가 있는지를 확인할 뿐 눈에 보이는지는 확인하지 않습니다. 기존 시나리오 실행기와 같습니다.
-- 비용 상한은 세션 사이에서만 확인하므로 세션 하나만큼 넘을 수 있습니다. 시간 초과로 답을 받지 못한
-  LLM 호출은 비용에 잡히지 않습니다.
+- 비용 상한은 세션 사이에서만 확인하므로 세션 하나만큼 넘을 수 있습니다. 시간이 다해 답을 받지 못한
+  LLM 호출은 비용에 잡히지 않습니다. 평가 키에 지출 한도를 걸어 두는 것이 진짜 상한입니다.

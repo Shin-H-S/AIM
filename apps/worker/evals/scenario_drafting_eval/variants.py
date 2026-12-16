@@ -3,12 +3,13 @@
 파손은 좋은 시나리오라면 잡아야 하고, 무해한 변경은 좋은 시나리오라면 그대로 통과해야 한다.
 """
 
+import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Literal
 
 from scenario_drafting_eval.fake_site import Block, FakeSite, SitePage
-from scenario_drafting_eval.site_types import main_key
+from scenario_drafting_eval.site_types import main_key, site_digest
 
 NEW_PAGE_PATH = "/more"
 CHANGED_NOTE = '<p class="{cls}-note">안내 문구를 새로 다듬고 있습니다. 곧 다시 찾아뵙겠습니다.</p>'
@@ -52,6 +53,12 @@ def harmless(site: FakeSite) -> tuple[Variant, ...]:
         "added-banner": replace(site, header=(BANNER, *site.header)),
     }
     return tuple(Variant(name, "harmless", changed) for name, changed in changes.items())
+
+
+def variants_digest(site: FakeSite) -> str:
+    """사이트와 그 변형 전부의 지문. 이것이 같은 채점끼리만 견줄 수 있다."""
+    versions = [site, *(variant.site for variant in breakages(site) + harmless(site))]
+    return hashlib.sha256("".join(map(site_digest, versions)).encode()).hexdigest()
 
 
 def _all_blocks(site: FakeSite) -> list[Block]:

@@ -37,7 +37,7 @@ from scenario_drafting_eval.run_sessions import (
     read_records,
 )
 from scenario_drafting_eval.site_types import all_sites, is_guard_blinded, site_digest, split_of
-from scenario_drafting_eval.variants import breakages, harmless
+from scenario_drafting_eval.variants import breakages, harmless, variants_digest
 
 REPORT_NAME = "report.json"
 # 파손에서는 실패하기를 기다리는 시간이 길다. 1.5초 늦게 그려지는 구획보다는 넉넉하다.
@@ -95,6 +95,7 @@ def grade_site(replayer: Replayer, site: FakeSite, record: SessionRecord) -> Sit
     return SiteGrade(
         site_id=site.site_id,
         site_type=site.site_type,
+        digest=variants_digest(site),
         is_guard_blinded=is_guard_blinded(site),
         proposals=proposals,
         detected=detected,
@@ -123,6 +124,12 @@ def grade_run(run: Path, *, baseline: GradedRun | None = None) -> GradedRun:
         check_same_sites(
             (grade.site_id for grade in baseline.grades), (record.site_id for record in records)
         )
+        for grade in baseline.grades:
+            if grade.digest != variants_digest(sites[grade.site_id]):
+                raise RunMismatchError(
+                    f"{grade.site_id}: 기준 실행은 지금의 평가셋으로 채점한 것이 아닙니다. "
+                    "기준 실행부터 다시 채점하세요."
+                )
 
     grades = []
     with Replayer() as replayer:
@@ -137,15 +144,15 @@ def grade_run(run: Path, *, baseline: GradedRun | None = None) -> GradedRun:
 def render(graded: GradedRun, *, baseline: GradedRun | None = None) -> str:
     """마크다운. 그대로 문서에 옮길 수 있다."""
     config, report, used = graded.config, graded.report, graded.report.diagnostics
-    whole = len(_split_of(graded))
-    verdict = "판정하지 않음(분할 전체를 돌려야 합니다)"
-    if _is_whole(graded):
-        verdict = "통과" if passes_gate(report) else "미달"
+    verdict = "통과" if passes_gate(report) else "미달"
+    if obstacle := _obstacle_to_judging(graded):
+        verdict = f"판정하지 않음({obstacle})"
     reasons = ", ".join(f"{reason} {count}" for reason, count in report.end_reasons.items())
     lines = [
-        f"## {config.policy}, {config.model}, effort {config.effort}",
+        f"## {_name_of(config)}",
         "",
-        f"{config.split} 분할 {report.sites}/{whole}곳, 제안 {report.proposals}건",
+        f"{config.split} 분할 {report.sites}/{len(_split_of(graded))}곳, "
+        f"제안 {report.proposals}건. 상한: {_limits_of(config)}",
         "",
         "| 지표 | 결과 | 기준 |",
         "|---|---|---|",
@@ -196,23 +203,40 @@ def render(graded: GradedRun, *, baseline: GradedRun | None = None) -> str:
 
 def _differences(baseline: GradedRun, graded: GradedRun) -> list[str]:
     better, worse = compare(baseline.grades, graded.grades)
-    items = [
+    items = [f"기준 실행: {_name_of(baseline.config)}. 상한: {_limits_of(baseline.config)}"]
+    items += [
         f"{label} 사이트 {len(names)}곳" + (f": {', '.join(names)}" if names else "")
         for label, names in (("좋아진", better), ("나빠진", worse))
     ]
     reports = {run.config.policy: run.report for run in (baseline, graded)}
-    if len(reports) == 2 and _is_whole(graded):
-        release = choose_release(reports["fixed"], reports["exploration"])
-        items.append(f"잠정 결정: {RELEASES[release]}")
+    if len(reports) == 2 and not _obstacle_to_judging(graded):
+        if baseline.config.limits == graded.config.limits:
+            release = choose_release(reports["fixed"], reports["exploration"])
+            items.append(f"잠정 결정: {RELEASES[release]}")
+        else:
+            items.append("두 실행의 상한이 달라 결정하지 않음")
     return items
+
+
+def _obstacle_to_judging(graded: GradedRun) -> str | None:
+    """게이트를 판정할 수 없는 이유."""
+    if {grade.site_id for grade in graded.grades} != _split_of(graded):
+        return "분할 전체를 돌려야 합니다"
+    if not graded.config.limits.reject_guard_affected:
+        return "가드 영향 규칙을 끄고 돌렸습니다"
+    return None
 
 
 def _split_of(graded: GradedRun) -> set[str]:
     return {site.site_id for site in all_sites() if split_of(site) == graded.config.split}
 
 
-def _is_whole(graded: GradedRun) -> bool:
-    return {grade.site_id for grade in graded.grades} == _split_of(graded)
+def _name_of(config: RunConfig) -> str:
+    return f"{config.policy}, {config.model}, effort {config.effort}"
+
+
+def _limits_of(config: RunConfig) -> str:
+    return ", ".join(f"{name} {value}" for name, value in config.limits)
 
 
 def _section(title: str, items: Sequence[str]) -> list[str]:

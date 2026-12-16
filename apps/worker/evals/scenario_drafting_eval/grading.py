@@ -29,6 +29,7 @@ class ProposalGrade(BaseModel, frozen=True):
 class SiteGrade(BaseModel, frozen=True):
     site_id: str
     site_type: str
+    digest: str  # 채점에 쓴 사이트와 변형들의 지문
     is_guard_blinded: bool
     proposals: list[ProposalGrade]
     detected: dict[str, bool]  # 파손 변형의 이름 → 정상에서 늘 통과한 제안 하나라도 실패했는가

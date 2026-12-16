@@ -20,6 +20,7 @@ from scenario_drafting_eval.site_types import (
     site_digest,
     visit,
 )
+from scenario_drafting_eval.variants import variants_digest
 
 pytestmark = pytest.mark.browser
 
@@ -88,6 +89,7 @@ def test_a_good_run_is_graded_end_to_end(
     report = graded.report
     assert (report.proposals, report.d1, report.d2, report.d3) == (2, 1, 1, 1)
     assert report.d4 == (0, 0, 0)
+    assert graded.grades[0].digest == variants_digest(site)
     assert "D2 파손 검출률 | 100.0%" in capsys.readouterr().out
 
 

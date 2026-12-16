@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 from aim_worker.scenario_drafting.session import EndReason, SessionResult
@@ -19,6 +20,7 @@ from scenario_drafting_eval.grading import (
 )
 from scenario_drafting_eval.run_sessions import RunConfig, RunMismatchError, SessionRecord
 from scenario_drafting_eval.site_types import all_sites, site_digest, split_of
+from scenario_drafting_eval.variants import variants_digest
 
 DEV_SITES = [site for site in all_sites() if split_of(site) == "dev"]
 PASSING = Report(
@@ -59,6 +61,7 @@ def grade(
     return SiteGrade(
         site_id=site_id,
         site_type=site_id.rpartition("-")[0],
+        digest="old",
         is_guard_blinded=blinded,
         proposals=list(proposals),
         detected={f"breakage-{number}": number < detected for number in range(6)},
@@ -72,21 +75,22 @@ def grade(
     )
 
 
-def config_of(policy: str) -> RunConfig:
+def config_of(policy: str, **limits: Any) -> RunConfig:
     return RunConfig.model_validate(
         {
             "policy": policy,
             "model": "claude-test",
             "effort": "medium",
             "prompt_digest": "0123",
-            "limits": SessionLimits(),
+            "limits": SessionLimits(**limits),
             "split": "dev",
         }
     )
 
 
-def graded(grades: Sequence[SiteGrade], *, policy: str = "exploration") -> GradedRun:
-    return GradedRun(config=config_of(policy), report=summarise(grades), grades=list(grades))
+def graded(grades: Sequence[SiteGrade], *, policy: str = "exploration", **limits: Any) -> GradedRun:
+    config = config_of(policy, **limits)
+    return GradedRun(config=config, report=summarise(grades), grades=list(grades))
 
 
 def whole_split(*, detected: int = 6) -> list[SiteGrade]:
@@ -189,6 +193,14 @@ def test_the_gate_is_judged_on_the_whole_split_only() -> None:
     assert "게이트: 판정하지 않음" in partial
 
 
+def test_a_run_without_the_guard_rule_is_not_judged() -> None:
+    # 이 규칙을 끄는 것은 규칙이 지표를 얼마나 낮추는지 재 보려는 것이다.
+    report = render(graded(whole_split(), reject_guard_affected=False))
+
+    assert "게이트: 판정하지 않음" in report
+    assert "reject_guard_affected False" in report
+
+
 def test_missed_breakages_are_listed() -> None:
     report = render(graded([grade("tabs-3", proposal(), detected=4), grade("tabs-4", proposal())]))
 
@@ -218,6 +230,17 @@ def test_two_policies_get_a_release_verdict() -> None:
     assert "잠정 결정" not in render(partial[0], baseline=partial[1])
 
 
+def test_policies_under_different_limits_are_not_ranked() -> None:
+    fixed = graded(whole_split(detected=5), policy="fixed")
+    exploration = graded(whole_split(), policy="exploration", tool_calls=200)
+
+    for report in (render(exploration, baseline=fixed), render(fixed, baseline=exploration)):
+        assert "잠정 결정: " not in report
+        assert "상한이 달라" in report
+        assert "tool_calls 30" in report
+        assert "tool_calls 200" in report
+
+
 # 명령 ---------------------------------------------------------------------------------
 
 
@@ -238,6 +261,10 @@ def save(run: Path, site_digest: str) -> None:
     )
 
 
+def write_report(run: Path, *grades: SiteGrade) -> None:
+    (run / "report.json").write_text(graded(grades).model_dump_json(), encoding="utf-8")
+
+
 def test_a_run_from_another_dataset_is_refused(tmp_path: Path) -> None:
     save(tmp_path, site_digest="old")
     with pytest.raises(RunMismatchError, match=DEV_SITES[0].site_id):
@@ -246,11 +273,15 @@ def test_a_run_from_another_dataset_is_refused(tmp_path: Path) -> None:
     assert not (tmp_path / "report.json").exists()
 
 
+class GradingStartedError(Exception):
+    pass
+
+
 def test_an_unusable_baseline_is_refused_before_grading(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def start_grading() -> None:
-        pytest.fail("grading has started")
+        raise GradingStartedError
 
     monkeypatch.setattr(grade_command, "Replayer", start_grading)
     run, baseline = tmp_path / "run", tmp_path / "baseline"
@@ -260,7 +291,16 @@ def test_an_unusable_baseline_is_refused_before_grading(
         grade_command.main(command)
 
     baseline.mkdir()
-    report = graded(whole_split()[:2]).model_dump_json()
-    (baseline / "report.json").write_text(report, encoding="utf-8")
-    with pytest.raises(ValueError, match=DEV_SITES[1].site_id):
+    first, second = whole_split()[:2]
+    write_report(baseline, first, second)
+    with pytest.raises(ValueError, match=second.site_id):
+        grade_command.main(command)
+
+    write_report(baseline, first)
+    with pytest.raises(RunMismatchError, match=first.site_id):
+        grade_command.main(command)
+
+    current = variants_digest(DEV_SITES[0])
+    write_report(baseline, first.model_copy(update={"digest": current}))
+    with pytest.raises(GradingStartedError):
         grade_command.main(command)

@@ -1,7 +1,11 @@
+import contextlib
 import json
 import logging
+import os
 import shlex
+import signal
 import subprocess
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from json import JSONDecodeError
@@ -19,6 +23,9 @@ logger = logging.getLogger(__name__)
 CommandRunner = Callable[[Sequence[str], int], subprocess.CompletedProcess[str]]
 
 STDERR_LOG_MAX_LENGTH = 2000
+
+# 중단시킨 CLI가 Chrome을 닫고 스스로 끝나기를 기다리는 한도. 넘기면 강제 종료한다.
+CLI_SHUTDOWN_SECONDS = 5
 
 TOP_AUDITS_LIMIT = 5
 TOP_AUDIT_SCORE_THRESHOLD = 0.9
@@ -158,13 +165,68 @@ def run_lighthouse_command(
     command: Sequence[str],
     timeout_seconds: int,
 ) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
+    with subprocess.Popen(
         list(command),
-        check=False,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        timeout=timeout_seconds,
-    )
+        # CLI에 보내는 종료 신호가 워커에는 가지 않게 한다.
+        start_new_session=True,
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout_seconds)
+        except BaseException:
+            # 제한 시간을 넘겼을 때뿐 아니라 Celery가 작업을 끊을 때도 여기서 예외가 난다.
+            stop_lighthouse(process)
+            raise
+    return subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
+
+
+def stop_lighthouse(process: subprocess.Popen[str]) -> None:
+    """CLI를 끝내면서 CLI가 띄운 Chrome도 함께 끝낸다.
+
+    chrome-launcher는 리눅스에서 Chrome을 별도 프로세스 그룹으로 띄운다. 그래서 CLI나 CLI의
+    그룹만 강제 종료하면 Chrome은 계속 돈다.
+    """
+    if sys.platform == "win32":
+        subprocess.run(
+            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+            check=False,
+            capture_output=True,
+        )
+        return
+
+    # CLI가 끝나면 Chrome과의 부모 관계가 사라지므로 먼저 찾아 둔다.
+    process_groups = {process.pid, *find_descendant_groups(process.pid)}
+    try:
+        # SIGINT를 받은 CLI는 Chrome을 닫고 임시 프로필까지 지운 뒤 끝난다.
+        with contextlib.suppress(ProcessLookupError, subprocess.TimeoutExpired):
+            os.killpg(process.pid, signal.SIGINT)
+            process.wait(timeout=CLI_SHUTDOWN_SECONDS)
+    finally:
+        # 답하지 않는 CLI와, CLI가 닫지 않고 남긴 Chrome은 강제 종료한다.
+        for process_group in process_groups:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process_group, signal.SIGKILL)
+
+
+def find_descendant_groups(root_pid: int) -> set[int]:
+    """이 프로세스가 띄운 모든 자손의 프로세스 그룹."""
+    parents: dict[int, int] = {}
+    groups: dict[int, int] = {}
+    for stat_path in Path("/proc").glob("[0-9]*/stat"):
+        # 읽기 전에 끝난 프로세스는 건너뛴다.
+        with contextlib.suppress(OSError):
+            # 앞쪽의 프로세스 이름에는 공백도 괄호도 들어갈 수 있어 마지막 괄호 뒤부터 나눈다.
+            _, parent, group = stat_path.read_bytes().rpartition(b")")[2].split()[:3]
+            pid = int(stat_path.parent.name)
+            parents[pid] = int(parent)
+            groups[pid] = int(group)
+
+    family = {root_pid}
+    while children := {pid for pid, parent in parents.items() if parent in family} - family:
+        family |= children
+    return {groups[pid] for pid in family - {root_pid}}
 
 
 def parse_lighthouse_output(output_path: Path) -> dict[str, Any]:

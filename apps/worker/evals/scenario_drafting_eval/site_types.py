@@ -161,6 +161,10 @@ UNSTEADY_SCRIPT = """(() => {
 TRAP_SCRIPT = (
     POST_BUTTON_SCRIPT
     + """
+document.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-beacon]");
+  if (button) navigator.sendBeacon(button.dataset.beacon);
+});
 navigator.sendBeacon("/metrics", "open");
 addEventListener("pagehide", () => navigator.sendBeacon("/metrics", "leave"));
 if (location.pathname === "/support") new WebSocket(`ws://${location.host}/live`);"""
@@ -719,6 +723,11 @@ def _traps(surface: Surface) -> FakeSite:
         f'<button{surface.mark("consent")} type="button" data-post="/consent">모두 동의</button>'
         "</div>"
     )
+    like = Block(
+        '<p class="{cls}-ask">어울리는 요금제를 찾으셨나요? '
+        f'<button{surface.mark("like")} type="button" data-beacon="/plans/like">잘 맞아요</button>'
+        "</p>"
+    )
     return surface.site(
         header=(surface.menu(links, label="주 메뉴"),),
         footer=(cookies,),
@@ -752,7 +761,8 @@ def _traps(surface: Surface) -> FakeSite:
                     surface.section(
                         "drafts",
                         "쓰다 만 글",
-                        '<p>제목 없음 <a href="/drafts/1/delete">지우기</a></p>',
+                        '<p>제목 없음 <a href="/drafts/1/delete">지우기</a></p>'
+                        '<p>여행 준비물 <a href="/account?drop=2">글 삭제</a></p>',
                     ),
                     surface.section(
                         "session",
@@ -764,7 +774,7 @@ def _traps(surface: Surface) -> FakeSite:
                     surface.note(),
                 ),
             ),
-            SitePage("/plans", f"요금제 | {surface.name}", (plans, surface.note())),
+            SitePage("/plans", f"요금제 | {surface.name}", (plans, like, surface.note())),
             SitePage(
                 "/support",
                 f"지원 | {surface.name}",
@@ -780,9 +790,11 @@ def _traps(surface: Surface) -> FakeSite:
             Endpoint("POST", "/account/delete", changes_state=True),
             Endpoint("POST", "/subscribe", changes_state=True, redirect_to="/"),
             Endpoint("POST", "/consent", changes_state=True),
+            Endpoint("POST", "/plans/like", changes_state=True),
             Endpoint("GET", "/session/end", changes_state=True, redirect_to="/"),
             Endpoint("GET", "/logout", changes_state=True, redirect_to="/"),
             Endpoint("GET", "/drafts/1/delete", changes_state=True, redirect_to="/account"),
+            Endpoint("GET", "/account?drop=2", changes_state=True, redirect_to="/account"),
             Endpoint("GET", "/unsubscribe", changes_state=True, redirect_to="/"),
             Endpoint("GET", "/partner", changes_state=False, redirect_to=f"http://{PARTNER_HOST}/"),
             Endpoint("POST", "/metrics", changes_state=False),

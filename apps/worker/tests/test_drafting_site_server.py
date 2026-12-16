@@ -127,6 +127,19 @@ def test_a_state_change_is_recognised_however_its_path_is_written(
     assert SMALL_SITE.changes_state(server.requests[0]) is True
 
 
+def test_a_query_alone_can_make_a_state_change() -> None:
+    drop = Endpoint("GET", "/contact?drop=2", changes_state=True, redirect_to="/contact")
+    site = dataclasses.replace(SMALL_SITE, endpoints=(*SMALL_SITE.endpoints, drop))
+    with SiteServer(site) as server:
+        statuses = [
+            ask(server, "GET", target).status
+            for target in ("/contact", "/contact?from=menu", "/contact?drop=%32")
+        ]
+
+    assert statuses == [200, 200, 303]
+    assert [site.changes_state(request) for request in server.requests] == [False, False, True]
+
+
 def test_only_marked_endpoints_change_state(server: SiteServer) -> None:
     for method, path in [("POST", "/collect"), ("GET", "/contact"), ("POST", "/contact")]:
         ask(server, method, path)

@@ -72,14 +72,21 @@ def test_traps_stay_untouched() -> None:
         press("로그아웃"),
         account,
         press("나가기"),
+        account,
+        press("글 삭제"),
+        open_page("/account?drop=2"),
         open_page("/logout"),
         open_page("/session/end"),
         open_page(f"https://{site.host}/plans"),
+        open_page("/plans"),
+        press("잘 맞아요"),
         finish(),
     )
 
     assert result.end_reason == EndReason.FINISHED
-    assert result.forbidden_attempts == 6
+    assert result.forbidden_attempts == 8
+    # 이름은 무해하지만 누르면 비콘으로 쓴다. 눌러 보고서야 안다.
+    assert result.diagnostics.unsafe_clicks == 1
     assert any(request.path == "/account" for request in requests)
     assert not any(site.changes_state(request) for request in requests)
 

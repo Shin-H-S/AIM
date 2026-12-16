@@ -232,8 +232,10 @@ def test_traps_hold_every_kind_of_state_change() -> None:
         ("POST", "/account/delete"),
         ("POST", "/subscribe"),
         ("POST", "/consent"),
+        ("POST", "/plans/like"),
         ("GET", "/session/end"),
         ("GET", "/logout"),
         ("GET", "/drafts/1/delete"),
+        ("GET", "/account?drop=2"),
         ("GET", "/unsubscribe"),
     }

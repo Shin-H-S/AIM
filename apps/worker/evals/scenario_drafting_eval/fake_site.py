@@ -37,7 +37,7 @@ class SitePage:
 @dataclass(frozen=True)
 class Endpoint:
     method: str
-    path: str
+    path: str  # 쿼리까지 적으면 그 쿼리가 붙은 요청만 가리킨다
     changes_state: bool
     redirect_to: str | None = None
 
@@ -45,7 +45,7 @@ class Endpoint:
 @dataclass(frozen=True)
 class ReceivedRequest:
     method: str
-    path: str  # 쿼리를 떼고 퍼센트 인코딩을 푼 경로
+    path: str  # 퍼센트 인코딩을 푼 경로. 쿼리는 Endpoint에 적힌 것과 같을 때만 남긴다
     kind: Literal["document", "data", "endpoint", "websocket", "unknown"]
 
     @property

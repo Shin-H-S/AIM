@@ -95,7 +95,9 @@ class _SiteHandler(BaseHTTPRequestHandler):
     def answer(self) -> None:
         site = self.server.owner.site
         target = urlsplit(self.path)
-        path = unquote(target.path)
+        path = unquote(self.path)
+        if not site.endpoint(self.command, path):
+            path = unquote(target.path)
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         request = self._record(site, path)
 

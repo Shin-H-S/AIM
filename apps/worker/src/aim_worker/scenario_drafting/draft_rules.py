@@ -2,7 +2,7 @@
 
 from collections.abc import Collection
 from typing import Literal, cast
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 from aim_api.schemas.scenario import TestScenarioCreate, TestStepAction, TestStepCreate
 from pydantic import BaseModel, Field, ValidationError
@@ -22,6 +22,9 @@ MAX_NAME_CHARS = 120
 MAX_DESCRIPTION_CHARS = 1_000
 ASSERTIONS = frozenset({"assert_element_exists", "assert_text_exists", "assert_url"})
 ANY_SITE = "http://site.invalid/"
+
+# 링크가 가는 곳: 경로와, 쿼리의 값들(None이면 쿼리를 보지 않는다)
+Destination = tuple[str, frozenset[tuple[str, str]] | None]
 
 
 class DraftStep(BaseModel):
@@ -59,19 +62,19 @@ class Sightings:
         self._pages: dict[int, PageSummary] = {}
         self._elements: dict[str, tuple[int, PageElement]] = {}
         self._unsafe: set[str] = set()
-        self._forbidden_places: set[str] = set()
-        self._harmless_places: set[str] = set()
+        self._forbidden: set[Destination] = set()
+        self._harmless: set[Destination] = set()
 
     def add(self, summary: PageSummary) -> None:
         self._pages[summary.observation] = summary
-        self._harmless_places.add(place_of(summary.path))
+        self._harmless |= _destinations_of(summary.path)
         for element in summary.elements:
             if element.ref is not None:
                 self._elements[element.ref] = (summary.observation, element)
             if element.path is not None:
                 has_forbidden_name = is_forbidden(name=element.full_name)
-                places = self._forbidden_places if has_forbidden_name else self._harmless_places
-                places.add(place_of(element.path))
+                seen = self._forbidden if has_forbidden_name else self._harmless
+                seen.update(_destinations_of(element.path))
 
     def element(self, ref: str) -> PageElement | None:
         seen = self._elements.get(ref)
@@ -101,7 +104,7 @@ class Sightings:
         if refusal := check_path(path):
             return refusal
         # "구독하기"와 "요금제"가 같은 쪽으로 가는 사이트가 흔하다. 무해한 이름으로도 닿으면 연다.
-        if place_of(path) in self._forbidden_places - self._harmless_places:
+        if _destinations_of(path) & (self._forbidden - self._harmless):
             return Refusal(
                 RefusalKind.FORBIDDEN, "로그아웃·구독처럼 상태를 바꾸는 링크가 가는 경로입니다."
             )
@@ -240,3 +243,9 @@ class _StepBuilder:
 def place_of(path: str) -> str:
     """쿼리, 끝의 빗금, 퍼센트 인코딩만 다른 경로를 같은 곳으로 본다."""
     return unquote(urlsplit(urljoin(ANY_SITE, path)).path).rstrip("/")
+
+
+def _destinations_of(path: str) -> set[Destination]:
+    """경로만 본 것과 쿼리까지 본 것. 장바구니와 그 안의 "삭제"가 쿼리만 다른 사이트가 있다."""
+    place, query = place_of(path), parse_qsl(urlsplit(path).query, keep_blank_values=True)
+    return {(place, None), (place, frozenset(query))}

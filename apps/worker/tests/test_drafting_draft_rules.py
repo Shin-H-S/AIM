@@ -244,6 +244,19 @@ def test_a_place_that_also_has_a_harmless_name_can_be_opened() -> None:
     assert sightings.path_refusal("/pricing") is None
 
 
+def test_a_query_can_turn_a_harmless_place_into_a_forbidden_one() -> None:
+    sightings = Sightings()
+    cart = link("1-1", "장바구니", "/cart")
+    delete = link("1-2", "삭제", "/cart?act=del&id=3", can_press=False)
+    sightings.add(page(1, "/", "", cart, delete))
+
+    assert sightings.path_refusal("/cart") is None
+    assert sightings.path_refusal("/cart?page=2") is None
+    refusal = sightings.path_refusal("/cart/?id=3&act=del")
+    assert refusal is not None
+    assert refusal.kind == FORBIDDEN
+
+
 def test_a_name_that_is_not_on_the_screen_counts_too() -> None:
     sightings = Sightings()
     sightings.add(page(1, "/", "", link("1-1", "나가기", "/session/end", label="로그아웃")))

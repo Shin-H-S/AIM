@@ -34,7 +34,6 @@ class FakeRequest:
     method: str = "GET"
     resource_type: str = "fetch"
     opened_in: FakeFrame | None = MAIN
-    redirected_from: "FakeRequest | None" = None
 
     def is_navigation_request(self) -> bool:
         return self.resource_type == "document"
@@ -91,13 +90,14 @@ def test_only_reads_inside_the_service_pass(
 def blocked(
     reason: BlockReason = "method",
     *,
+    method: str = "POST",
     document: int = 1,
     resource_type: str = "fetch",
     in_main_frame: bool = True,
 ) -> BlockedRequest:
     return BlockedRequest(
         reason=reason,
-        method="POST",
+        method=method,
         resource_type=resource_type,
         url="http://site.example/save",
         document=document,
@@ -112,6 +112,7 @@ def blocked(
         (blocked(resource_type="xhr"), True),
         (blocked("websocket", resource_type="websocket"), True),
         (blocked(in_main_frame=False), False),
+        (blocked(method="BEACON"), False),
         (blocked(resource_type="document"), False),
         (blocked("host", resource_type="document"), False),
         (blocked("path", resource_type="document"), False),
@@ -164,36 +165,10 @@ def test_another_window_is_not_the_page() -> None:
     assert guard.block_reason(document(HOME)) is None
 
 
-def test_a_new_document_is_counted_when_it_opens() -> None:
-    guard, route = watched_guard(), FakeRoute()
-
-    guard.handle(route, document(HOME))
-    assert guard.document == 0
-    guard.on_frame_navigated(MAIN)
-    assert guard.document == 1
-    # 주소만 바뀐 것(pushState)과 iframe의 이동은 새 문서가 아니다.
-    guard.on_frame_navigated(MAIN)
-    guard.handle(route, document("http://site.example/inner", opened_in=IFRAME))
-    guard.on_frame_navigated(IFRAME)
-
-    assert guard.document == 1
-    assert route.outcomes == ["continued", "continued"]
-
-
-def test_an_opening_that_shows_nothing_is_not_counted() -> None:
-    guard, route = watched_guard(), FakeRoute()
-    download = document("http://site.example/report")
-
-    guard.handle(route, download)
-    guard.on_request_failed(document("http://cdn.example/report.zip", redirected_from=download))
-    guard.on_frame_navigated(MAIN)
-
-    assert guard.document == 0
-
-
 def test_what_was_blocked_is_written_down_without_secrets() -> None:
     guard, route = watched_guard(), FakeRoute()
 
+    guard.handle(route, FakeRequest())
     guard.handle(route, FakeRequest("http://site.example/save?token=abc", method="POST"))
     guard.handle(route, FakeRequest(method="POST", opened_in=IFRAME))
 
@@ -202,7 +177,7 @@ def test_what_was_blocked_is_written_down_without_secrets() -> None:
         (HOME, False),
     ]
     # 다른 사유로 끊으면 보던 화면이 크롬의 오류 화면으로 바뀐다.
-    assert route.outcomes == ["aborted", "aborted"]
+    assert route.outcomes == ["continued", "aborted", "aborted"]
     assert guard.mark_click("#save") == ClickMark("#save", document=0, blocked_before=2)
 
 

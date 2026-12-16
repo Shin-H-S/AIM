@@ -5,6 +5,7 @@
 
 1. 요청 가로채기: GET·HEAD·OPTIONS만 보내고, 최상위 문서는 서비스 호스트 안에서만 연다.
 2. 초기화 스크립트: 떠날 때의 비콘과 SharedWorker처럼 가로채기를 거치지 않는 길을 없앤다.
+   누른 탓에 나온 비콘은 가로챌 수 있는 요청으로 바꾼다. 어느 쪽이든 서버에는 닿지 않는다.
 3. 프록시 인자: 워커가 여는 WebSocket은 가로챌 수 없어 ws·wss를 닫힌 포트로 보낸다.
 
 주소 검사는 부모인 BrowserEgressProxy가 운영과 똑같이 한다.
@@ -13,11 +14,11 @@
 import socket
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
 
 from aim_api.url_validation import AddressResolver, has_same_hostname
-from playwright.sync_api import Browser, Dialog, Frame, Page, Request, Route, WebSocketRoute
+from playwright.sync_api import Browser, Dialog, Page, Request, Route, WebSocketRoute
 from playwright.sync_api import Error as PlaywrightError
 from pydantic import BaseModel
 
@@ -28,14 +29,26 @@ from aim_worker.scenario_drafting.forbidden import is_forbidden
 READ_ONLY_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 PROXY_ARGUMENT = "--proxy-server="
 
-PAGE_SCRIPT = """(() => {
+BEACON = "BEACON"  # 서버가 모르는 메서드라 혹시 새더라도 쓰기가 되지 않는다
+PAGE_SCRIPT = f"""(() => {{
   // 페이지를 떠나며 보내는 요청과 SharedWorker의 요청은 가로채기를 거치지 않고 나간다.
-  Navigator.prototype.sendBeacon = () => true;
+  const send = globalThis.fetch;
+  globalThis.fetch = async (input, init) => send(new Request(input, {{...init, keepalive: false}}));
   delete globalThis.SharedWorker;
   delete globalThis.fetchLater;
-  const send = globalThis.fetch;
-  globalThis.fetch = async (input, init) => send(new Request(input, {...init, keepalive: false}));
-})()"""
+
+  // 떠날 때의 비콘은 링크마다 나가는 방문 기록이다. 링크의 탓이 되지 않게 흔적도 남기지 않는다.
+  let isLeaving = false;
+  addEventListener("beforeunload", () => {{
+    isLeaving = true;
+    setTimeout(() => {{ isLeaving = false; }});  // 떠나려다 그만두기도 한다
+  }}, true);
+  addEventListener("pagehide", () => {{ isLeaving = true; }}, true);
+  Navigator.prototype.sendBeacon = (url) => {{
+    if (!isLeaving) send(url, {{method: "{BEACON}", mode: "same-origin"}}).catch(() => {{}});
+    return true;
+  }};
+}})()"""
 
 BlockReason = Literal["method", "host", "path", "websocket", "popup"]
 
@@ -98,8 +111,8 @@ class BlockedRequest(BaseModel, frozen=True):
         """막힌 탓에 화면이 실제와 달라졌을 수 있는지. 응답을 읽어 그리는 요청만 그렇다."""
         if self.reason == "websocket":
             return True
-        is_readable = self.in_main_frame and self.resource_type in {"fetch", "xhr"}
-        return self.reason == "method" and is_readable
+        is_readable = self.resource_type in {"fetch", "xhr"} and self.method != BEACON
+        return self.reason == "method" and self.in_main_frame and is_readable
 
 
 @dataclass(frozen=True)
@@ -119,12 +132,14 @@ class RequestGuard:
         self.blocked: list[BlockedRequest] = []
         self.main_frame: GuardedFrame | None = None
         self._service_url = service_url
-        self._opening: GuardedRequest | None = None  # 보냈지만 아직 화면이 되지 않은 최상위 이동
 
     def watch(self, page: Page) -> None:
         self.main_frame = page.main_frame
-        page.on("framenavigated", self.on_frame_navigated)
-        page.on("requestfailed", self.on_request_failed)
+        # 새 문서가 열린 것은 브라우저에게 직접 듣는다. Playwright의 framenavigated는 주소만 바뀐
+        # 것과 구별되지 않고, 요청으로 세면 미리 받아 둔 쪽(speculation rules)을 놓친다.
+        devtools = page.context.new_cdp_session(page)
+        devtools.on("Page.frameNavigated", self._on_new_document)
+        devtools.send("Page.enable")
 
     def block_reason(self, request: GuardedRequest) -> BlockReason | None:
         if request.method not in READ_ONLY_METHODS:
@@ -142,40 +157,27 @@ class RequestGuard:
         return "path" if is_forbidden(path=f"{address.path}?{address.query}") else None
 
     def handle(self, route: Route, request: Request) -> None:
-        reason = self.block_reason(request)
-        is_in_main_frame = self._is_in_main_frame(request)
-        if reason is not None:
+        if reason := self.block_reason(request):
+            is_in_main_frame = self._is_in_main_frame(request)
             self._write_down(
                 reason, request.method, request.resource_type, request.url, is_in_main_frame
             )
             # 다른 사유로 끊으면 보던 화면이 크롬의 오류 화면으로 바뀐다.
             route.abort("aborted")
-            return
-        if is_in_main_frame and request.is_navigation_request():
-            self._opening = request
-        route.continue_()
+        else:
+            route.continue_()
 
     def refuse_web_socket(self, web_socket: WebSocketRoute) -> None:
         # 어느 프레임이 열었는지는 알 수 없어 본 프레임의 것으로 본다.
         self._write_down("websocket", "GET", "websocket", web_socket.url, True)
         web_socket.close()
 
-    def on_frame_navigated(self, frame: Frame) -> None:
-        # 주소만 바뀐 것(pushState)은 앞서 보낸 이동이 없다.
-        if frame == self.main_frame and self._opening is not None:
-            self.document += 1
-            self._opening = None
-
-    def on_request_failed(self, request: Request) -> None:
-        """내려받기나 빈 응답은 화면을 바꾸지 않고 끝난다. 그런 이동은 세지 않는다."""
-        first = request
-        while first.redirected_from is not None:
-            first = first.redirected_from
-        if first == self._opening:
-            self._opening = None
-
     def mark_click(self, selector: str) -> ClickMark:
         return ClickMark(selector, self.document, len(self.blocked))
+
+    def _on_new_document(self, event: dict[str, Any]) -> None:
+        if "parentId" not in event["frame"]:  # iframe의 문서는 세지 않는다
+            self.document += 1
 
     def _is_in_main_frame(self, request: GuardedRequest) -> bool:
         frame = _frame_of(request)

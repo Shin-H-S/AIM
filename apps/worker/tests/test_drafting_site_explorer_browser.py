@@ -223,7 +223,7 @@ def test_a_click_that_writes_is_not_safe() -> None:
         result = visit.explorer.click("#consent")
 
         assert result.is_safe is False
-        assert visit.explorer.blocked_requests == 1
+        assert visit.explorer.blocked_requests == 2  # 쪽이 열리며 보낸 비콘과, 버튼이 보낸 것
         assert not any(visit.running.site.changes_state(r) for r in visit.running.server.requests)
 
 

@@ -7,7 +7,11 @@ from collections.abc import Callable
 
 import pytest
 from aim_worker.browser_egress import BrowserEgressProxy
-from aim_worker.scenario_drafting.request_guard import RequestGuard, blame_clicks
+from aim_worker.scenario_drafting.request_guard import (
+    ReadOnlyEgress,
+    RequestGuard,
+    blame_clicks,
+)
 from drafting_browser import RunningSite, running_site
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
@@ -59,6 +63,7 @@ WAYS_TO_WRITE = {
     "socket": script(SOCKET),
     "socket in a frame": '<iframe src="/frame-socket"></iframe>',
     "beacon": script(BEACON),
+    "beacon on click": f"""<a id="next" href="/next" onclick="{BEACON}">다음</a>""",
     "beacon when hidden": script(f"document.addEventListener('visibilitychange', () => {BEACON})"),
     "beacon on leaving": script(f"addEventListener('pagehide', () => {BEACON})"),
     "fetch on leaving": script(f"addEventListener('pagehide', () => fetch('/write', {KEPT}))"),
@@ -225,3 +230,111 @@ def test_blame_follows_the_document() -> None:
         # 링크로 연 새 쪽이 스스로 보낸 것은 링크의 탓이 아니다.
         assert blamed_after(page, guard, "#next") == set()
         assert [item.document for item in guard.blocked] == [1, 1, 2]
+
+
+def test_only_new_documents_are_counted() -> None:
+    """주소만 바뀌거나, 빈 답이나 내려받기로 끝난 이동은 화면을 새로 열지 않는다."""
+    site = small_site(
+        SitePage(
+            "/",
+            "첫 화면",
+            (
+                Block(
+                    '<iframe name="inner"></iframe>'
+                    '<a id="frame" href="/next" target="inner">액자</a>'
+                    """<button id="push" onclick="history.pushState(null, '', '/view')">"""
+                    '보기</button><a id="part" href="#part">구획</a>'
+                    '<a id="empty" href="/empty">빈 답</a>'
+                    '<a id="file" href="/file" download>내려받기</a>' + NEXT_LINK
+                ),
+            ),
+        ),
+        SitePage("/empty", "", (), status=204),
+        NEXT_PAGE,
+    )
+    with running_site(site) as running:
+        page, guard = running.open_guarded()
+        assert guard.document == 0
+        page.goto(site.service_url)
+        counted = {}
+        for selector in ("#frame", "#push", "#part", "#empty", "#file", "#next"):
+            page.click(selector)
+            page.wait_for_timeout(300)
+            counted[selector] = guard.document
+
+        assert {request.path for request in running.server.requests} >= {"/empty", "/file", "/next"}
+        assert counted.pop("#next") == 2
+        assert set(counted.values()) == {1}
+
+
+class SecureEgress(ReadOnlyEgress):
+    """미리 받기는 https에서만 된다. 시험용 http 주소도 그렇게 여기게 한다."""
+
+    @property
+    def browser_arguments(self) -> list[str]:
+        trusted = f"--unsafely-treat-insecure-origin-as-secure=http://{HOST}"
+        return [*super().browser_arguments, trusted]
+
+
+def test_a_page_fetched_ahead_is_a_new_document_too() -> None:
+    """워드프레스는 링크를 누르는 순간 그 쪽을 미리 받게 한다. 그런 이동은 요청이 보이지 않는다."""
+    links = {"source": "document", "where": {"href_matches": "/*"}, "eagerness": "conservative"}
+    rules = f'<script type="speculationrules">{json.dumps({"prefetch": [links]})}</script>'
+    save_link = f"""<a id="save" href="/next" onclick="{POST}">저장하고 가기</a>"""
+    site = small_site(
+        SitePage("/", "첫 화면", (Block(rules + NEXT_LINK + save_link),)),
+        SitePage("/next", "다음", (Block("<h1>다음 쪽</h1>" + script(POST)),)),
+    )
+    with running_site(site, egress_class=SecureEgress) as running:
+        page, guard = running.open_guarded()
+        opened: list[str] = []
+        page.on(
+            "request",
+            lambda item: opened.append(item.url) if item.is_navigation_request() else None,
+        )
+
+        page.goto(site.service_url)
+        assert blamed_after(page, guard, "#next") == set()
+        assert page.url.endswith("/next")
+        page.goto(site.service_url)
+        assert blamed_after(page, guard, "#save") == {"#save"}
+        assert page.url.endswith("/next")
+
+        assert [item.document for item in guard.blocked] == [2, 3, 4]
+        assert opened == [site.service_url, site.service_url]
+
+
+def test_a_beacon_belongs_to_the_click_that_sent_it() -> None:
+    """비콘으로 쓰는 버튼이 시나리오에 남으면, 시나리오가 돌 때마다 서버에 쓴다."""
+    count_elsewhere = "navigator.sendBeacon('http://partner.example/count', 'a')"
+    site = small_site(
+        SitePage(
+            "/",
+            "첫 화면",
+            (
+                Block(
+                    f"""<button id="like" onclick="{BEACON}">좋아요</button>"""
+                    f"""<button id="menu" onclick="{count_elsewhere}">메뉴</button>"""
+                    '<a id="logout" href="/logout">나가기</a>'
+                    + script(f"addEventListener('beforeunload', () => {BEACON})")
+                    + script(f"addEventListener('pagehide', () => {BEACON})")
+                    + NEXT_LINK
+                ),
+            ),
+        ),
+        NEXT_PAGE,
+    )
+    with running_site(site) as running:
+        page, guard = running.open_guarded()
+        page.goto(site.service_url)
+
+        # 다른 호스트로 보내는 비콘은 방문자를 세는 것이라 버튼의 탓으로 보지 않는다.
+        assert blamed_after(page, guard, "#menu") == set()
+        assert blamed_after(page, guard, "#logout") == {"#logout"}
+        # 떠나려다 만 뒤에도 비콘을 알아본다.
+        assert blamed_after(page, guard, "#like") == {"#like"}
+        assert [item.method for item in guard.blocked] == ["GET", "BEACON"]
+        # 떠나며 보내는 비콘은 링크마다 나가는 것이라 링크의 탓이 아니다.
+        assert blamed_after(page, guard, "#next") == set()
+        assert page.url.endswith("/next")
+        assert [request.path for request in running.server.requests] == ["/", "/next"]

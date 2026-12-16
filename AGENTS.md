@@ -549,6 +549,22 @@ SQLite로 되돌리지 말 것. 그 조합은 마이그레이션이 모델과 �
 고유 동작(제약 위반 시 트랜잭션 abort, timezone-aware timestamp, 행 잠금)이
 달라도 전부 통과시킨다.
 
+실제 Chromium이 필요한 테스트(`@pytest.mark.browser`)는 기본 실행에서 빠진다. CI에서는
+Browser tests 작업이 돌린다. 로컬에서는 브라우저를 한 번 받아 둔 뒤 따로 돌린다.
+
+```bash
+uv run playwright install --only-shell chromium
+uv run pytest -m browser
+```
+
+시나리오 초안의 평가셋(`apps/worker/evals/scenario_drafting_eval`)에서 사이트나 변형을
+바꿨다면 그 유형의 자체 검사를 돌린다. LLM을 부르지 않고 브라우저만 쓴다. 전체는 약 25분
+걸린다.
+
+```bash
+uv run python -m scenario_drafting_eval.check_sites --types landing,tabs
+```
+
 커버리지를 보려면 `--cov`를 붙인다.
 
 ```bash

@@ -64,6 +64,24 @@ jobs:
       - name: OpenAPI snapshot is fresh
         run: uv run python scripts/export_openapi.py --check
 
+  # 파이썬 테스트 중 실제 Chromium이 필요한 것들. 오래 걸려서 위의 pytest 실행에서는 빠진다.
+  # 가짜 사이트만 띄우므로 데이터베이스는 없어도 된다.
+  browser:
+    name: Browser tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Install Chromium
+        run: uv run playwright install --with-deps --only-shell chromium
+      - name: Test
+        run: uv run pytest -m browser
+
   web:
     name: Web checks
     runs-on: ubuntu-latest

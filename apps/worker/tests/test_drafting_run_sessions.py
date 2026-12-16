@@ -1,6 +1,7 @@
 """세션 단계 명령: 남기는 기록, 이어 돌리기, 비용 상한, 키. 브라우저와 LLM은 쓰지 않는다."""
 
 import contextlib
+import shutil
 import socket
 from collections.abc import Callable
 from pathlib import Path
@@ -143,6 +144,26 @@ def test_a_record_of_a_changed_site_is_not_reused(tmp_path: Path) -> None:
         run(tmp_path, SITES[:2], draft=FakeDraft())
 
 
+def test_a_run_without_its_records_starts_over(tmp_path: Path) -> None:
+    run(tmp_path, SITES[:1], draft=FakeDraft())
+    shutil.rmtree(tmp_path / "sessions")
+    again = FakeDraft()
+    records = run(tmp_path, SITES[:2], draft=again)
+
+    assert len(records) == len(again.service_urls) == 2
+
+
+def test_a_record_that_was_cut_short_is_named(tmp_path: Path) -> None:
+    run(tmp_path, SITES[:1], draft=FakeDraft())
+    (record,) = (tmp_path / "sessions").iterdir()
+    record.write_text(record.read_text(encoding="utf-8")[:200], encoding="utf-8")
+    again = FakeDraft()
+    with pytest.raises(RunMismatchError, match=record.name):
+        run(tmp_path, SITES[:2], draft=again)
+
+    assert again.service_urls == []
+
+
 def test_stops_at_the_cost_cap(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     draft = FakeDraft()
     records = run(tmp_path, SITES, draft=draft, max_cost_usd=1)
@@ -174,7 +195,13 @@ def test_stops_at_the_first_session_that_broke(
     records = run(tmp_path, SITES[:3], draft=draft)
 
     assert len(records) == len(draft.service_urls) == 1
-    assert "AuthenticationError: 401" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "AuthenticationError: 401" in printed
+    assert "같은 명령을 다시 돌리면 다음 사이트부터" in printed
+
+    again = FakeDraft()
+    run(tmp_path, SITES[:3], draft=again)
+    assert again.service_urls == [site.service_url for site in SITES[1:3]]
 
 
 def test_unknown_model_is_refused_before_any_call(tmp_path: Path) -> None:
@@ -255,6 +282,23 @@ def test_key_comes_only_from_the_eval_file(
     written = [path.read_text(encoding="utf-8") for path in (folder / "out").rglob("*.json")]
     assert len(written) == 3
     assert not any("sk-ant" in text for text in [captured.out, captured.err, *written])
+
+
+@pytest.mark.parametrize("written", ['"{}"', "'{} '", '" {}" ', "{} "])
+def test_spaces_and_quotes_are_not_part_of_the_key(folder: Path, written: str) -> None:
+    # 공백이 든 키는 보낼 수 없는 헤더가 된다. 그 오류 글에는 키가 그대로 적혀 로그에 남는다.
+    line = f"AIM_EVAL_ANTHROPIC_API_KEY={written.format(KEY)}"
+    (folder / ".env.eval").write_text(line, encoding="utf-8")
+
+    assert load_eval_key() == KEY
+
+
+def test_the_key_is_sent_to_anthropic_only(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (folder / ".env.eval").write_text(f"AIM_EVAL_ANTHROPIC_API_KEY={KEY}\n", encoding="utf-8")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://gateway.example")
+    client = run_sessions.open_client()
+
+    assert (client.api_key, client.base_url.host) == (KEY, "api.anthropic.com")
 
 
 def test_final_split_needs_an_explicit_flag(

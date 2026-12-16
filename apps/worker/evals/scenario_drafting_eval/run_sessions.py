@@ -31,7 +31,7 @@ from aim_worker.scenario_drafting.session import (
 )
 from aim_worker.scenario_drafting.toolbox import SessionLimits
 from anthropic import Anthropic
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from scenario_drafting_eval.costs import PRICES, cost_usd, price_of
 from scenario_drafting_eval.fake_site import FakeSite, ReceivedRequest
@@ -43,7 +43,7 @@ DEFAULT_PROMPTS = {"fixed": FIXED_SYSTEM_PROMPT, "exploration": EXPLORATION_SYST
 
 
 class RunMismatchError(Exception):
-    """폴더에 있는 기록과 조건이 달라 이어 돌릴 수 없다."""
+    """폴더에 있는 기록이 지금의 조건이나 평가셋과 맞지 않아 쓸 수 없다."""
 
 
 class RunConfig(BaseModel, frozen=True):
@@ -69,8 +69,9 @@ def load_eval_key(path: Path = Path(".env.eval")) -> str:
     if path.is_file():
         for line in path.read_text(encoding="utf-8-sig").splitlines():
             name, _, value = line.partition("=")
-            if name.strip() == KEY_NAME and value.strip():
-                return value.strip().strip("\"'")
+            key = value.strip().strip("\"'").strip()
+            if name.strip() == KEY_NAME and key:
+                return key
     raise SystemExit(
         f"{path}에 {KEY_NAME}가 없습니다. Anthropic Console에서 이 평가에만 쓸 키를 지출 한도와 "
         f"함께 만들어, 저장소 맨 위의 {path} 파일에 {KEY_NAME}=<키> 한 줄로 저장하세요. "
@@ -78,9 +79,21 @@ def load_eval_key(path: Path = Path(".env.eval")) -> str:
     )
 
 
+def open_client() -> Anthropic:
+    """평가 키는 Anthropic에만 보낸다. 주소를 적지 않으면 SDK가 환경 변수에 있는 주소로 보낸다."""
+    return Anthropic(api_key=load_eval_key(), base_url="https://api.anthropic.com", max_retries=1)
+
+
 def read_records(run: Path) -> list[SessionRecord]:
-    paths = sorted((run / "sessions").glob("*.json"))
-    return [SessionRecord.model_validate_json(path.read_bytes()) for path in paths]
+    records = []
+    for path in sorted((run / "sessions").glob("*.json")):
+        try:
+            records.append(SessionRecord.model_validate_json(path.read_bytes()))
+        except ValidationError as error:
+            raise RunMismatchError(
+                f"{path}: 쓰다가 끊겼거나 형식이 다른 기록입니다. 지우면 그 사이트를 다시 돌립니다."
+            ) from error
+    return records
 
 
 def run_sites(
@@ -95,6 +108,7 @@ def run_sites(
     """아직 기록이 없는 사이트를 차례로 돌린다.
 
     비용 상한은 폴더에 쌓인 비용 전체에 건다. 세션 사이에서만 보므로 세션 하나만큼 넘을 수 있다.
+    시간이 다해 답을 받지 못한 호출은 얼마가 들었는지 알 수 없어 세지 못한다.
     """
     price_of(config.model)
     _claim(out, config)
@@ -118,7 +132,10 @@ def run_sites(
         print(_describe(record), flush=True)
         if record.result.end_reason == EndReason.ERROR:
             # 키가 틀렸거나 API가 멈췄다면 남은 사이트도 모두 오류로 기록된다.
-            print(f"오류로 멈췄습니다. 이 사이트를 다시 돌리려면 {path}를 지우세요.")
+            print(
+                "오류로 멈췄습니다. 같은 명령을 다시 돌리면 다음 사이트부터 잇습니다. "
+                f"이 사이트도 다시 돌리려면 먼저 {path}를 지우세요."
+            )
             break
 
     left = [site.site_id for site in sites if site.site_id not in done]
@@ -132,8 +149,8 @@ def run_sites(
 def _claim(out: Path, config: RunConfig) -> None:
     """폴더 하나에는 한 가지 조건의 기록만 둔다."""
     path = out / "run.json"
+    (out / "sessions").mkdir(parents=True, exist_ok=True)
     if not path.exists():
-        (out / "sessions").mkdir(parents=True, exist_ok=True)
         path.write_text(config.model_dump_json(indent=2), encoding="utf-8")
     elif RunConfig.model_validate_json(path.read_bytes()) != config:
         raise RunMismatchError(f"{path}와 조건이 다릅니다. 다른 폴더에 돌리세요.")
@@ -228,11 +245,7 @@ def main(
         ),
         split=options.split,
     )
-    model = AnthropicModel(
-        Anthropic(api_key=load_eval_key(), max_retries=1),
-        model=options.model,
-        effort=options.effort,
-    )
+    model = AnthropicModel(open_client(), model=options.model, effort=options.effort)
 
     def make_policy(site: FakeSite) -> Policy:
         if options.policy == "exploration":

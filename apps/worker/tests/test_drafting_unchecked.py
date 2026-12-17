@@ -80,7 +80,18 @@ def test_pressing_in_a_draft_or_reading_the_text_is_a_check_too() -> None:
         ("assert_element_exists", " 1-4 "),
     )
 
-    assert left(HOME, passed=[draft]) == []
+    assert left(HOME, passed=[draft], pressed=["1-3"]) == []
+
+
+def test_a_menu_that_was_only_looked_at_is_still_offered() -> None:
+    """있는지 확인했다고 해서 그 뒤에 무엇이 있는지 본 것은 아니다."""
+    draft = propose(
+        "첫 화면",
+        ("navigate", "/"),
+        *(("assert_element_exists", f"1-{order}") for order in range(1, 5)),
+    )
+
+    assert left(HOME, passed=[draft]) == [{"path": "/", "not_pressed": {"1-3": "메뉴"}}]
 
 
 def test_what_repeats_on_every_page_is_told_once() -> None:

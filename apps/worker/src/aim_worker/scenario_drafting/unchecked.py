@@ -10,6 +10,7 @@ from aim_worker.scenario_drafting.draft_rules import ScenarioDraft, Sightings
 from aim_worker.scenario_drafting.page_summary import PageElement, shown_text, way_to
 
 MAX_PER_SCREEN = 25
+Identity = tuple[str, str | None, str]  # 쪽이 달라도 같은 요소인지 알아보는 값
 
 
 def what_is_left(
@@ -25,23 +26,27 @@ def what_is_left(
     on_elements = [
         step.value.strip() for step in steps if step.action in {"click", "assert_element_exists"}
     ]
-    # 쪽마다 되풀이되는 머리말의 링크는 한 곳에서 확인했으면 된 것이고, 처음 본 화면에만 싣는다.
-    settled = _identities(sightings, on_elements)
+    checked = _identities(sightings, on_elements)
     already_pressed = _identities(sightings, pressed)
 
     left = []
+    # 쪽마다 되풀이되는 머리말의 링크는 한 곳에서 확인했으면 된 것이고, 처음 본 화면에만 싣는다.
+    listed: set[Identity] = set()
     for page in sightings.pages:
         not_checked: list[PageElement] = []
         not_pressed: list[PageElement] = []
         for element in page.elements:
             identity = _identity(element)
             can_be_used = element.ref is not None and page.observation not in guard_affected
-            if not can_be_used or identity in settled:
+            if not can_be_used or identity in listed:
                 continue
-            settled.add(identity)
+            listed.add(identity)
             if _is_closed(element, sightings.unsafe) and identity not in already_pressed:
+                # 있는지 확인한 초안이 있어도, 그 뒤에 무엇이 있는지는 아직 본 적이 없다.
                 not_pressed.append(element)
-            elif not any(text in element.text for text in checked_texts):
+            elif identity not in checked and not any(
+                text in element.text for text in checked_texts
+            ):
                 not_checked.append(element)
         # 링크는 많고 대개 덜 중요하다. 잘려도 제목과 버튼이 남게 한다.
         not_checked.sort(key=lambda element: element.kind == "link")
@@ -51,11 +56,11 @@ def what_is_left(
     return left
 
 
-def _identity(element: PageElement) -> tuple[str, str | None, str]:
+def _identity(element: PageElement) -> Identity:
     return element.kind, element.selector, element.text
 
 
-def _identities(sightings: Sightings, refs: Iterable[str]) -> set[tuple[str, str | None, str]]:
+def _identities(sightings: Sightings, refs: Iterable[str]) -> set[Identity]:
     return {_identity(element) for ref in refs if (element := sightings.element(ref)) is not None}
 
 

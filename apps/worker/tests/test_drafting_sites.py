@@ -10,6 +10,7 @@ from collections import Counter
 import pytest
 from scenario_drafting_eval.fake_site import FakeSite, Placeholders, ReceivedRequest
 from scenario_drafting_eval.site_types import (
+    ANALYTICS_PATH,
     all_sites,
     build_site,
     is_guard_blinded,
@@ -123,13 +124,19 @@ def test_split_is_half_and_half() -> None:
     assert len(development) == 25
     assert Counter(site.site_type for site in development) == DEVELOPMENT_COUNTS
     blinded = [split_of(site) for site in SITES if is_guard_blinded(site)]
-    assert Counter(blinded) == {"dev": 4, "test": 4}
+    assert Counter(blinded) == {"dev": 2, "test": 3}
 
 
-def test_guard_blinded_sites_are_the_ones_that_post_by_themselves() -> None:
+def test_guard_blinded_sites_are_the_ones_that_read_by_posting() -> None:
     blinded = Counter(site.site_type for site in SITES if is_guard_blinded(site))
 
-    assert blinded == {"post_spa": 5, "multi_page": 2, "korean_product": 1}
+    assert blinded == {"post_spa": 5}
+
+
+def test_three_sites_count_their_visitors() -> None:
+    counting = Counter(site.site_type for site in SITES if site.endpoint("POST", ANALYTICS_PATH))
+
+    assert counting == {"multi_page": 2, "korean_product": 1}
 
 
 @each_site

@@ -152,6 +152,62 @@ def test_reading_still_works() -> None:
         assert guard.blocked == []
 
 
+WRITE = "fetch('/write', {method: 'POST'})"
+COUNT_VISIT = "fetch('http://partner.example/count', {method: 'POST', mode: 'no-cors'})"
+# 방문을 세는 도구(Plausible, Umami, PostHog)는 답을 읽으면서도, 쪽을 떠나도 보내 달라고 적는다.
+COUNT_VISIT_HERE = f"fetch('/write', {KEPT})"
+# 쓰기마다, 막힌 기록이 화면에서 무언가를 빼놓았는지.
+HIDES_CONTENT = {
+    f"{WRITE}.then(() => {{}})": [True],
+    f"(async () => {{ await {WRITE}; }})()": [True],
+    f"Promise.all([{WRITE}])": [True],
+    f"{WRITE}.catch(() => null).then(() => {{}})": [True],
+    f"{WRITE}.finally(() => {{}})": [True],
+    "fetch('/write', {method: 'POST', mode: 'no-cors'}).then(() => {})": [True],
+    # 처음에는 기다리는 곳이 없다가 나중에 생겼다.
+    f"const answer = {WRITE}; setTimeout(() => answer.then(() => {{}}), 50)": [False, True],
+    WRITE: [False],
+    f"{WRITE}.catch(() => {{}})": [False],
+    f"{COUNT_VISIT_HERE}.then((answer) => answer.text())": [False],
+    f"fetch(new Request('/write', {KEPT})).then(() => {{}})": [False],
+    f"{COUNT_VISIT}.then(() => {{}})": [],
+}
+
+
+def test_only_an_answer_the_page_depends_on_can_hide_content() -> None:
+    """방문 집계는 답을 화면에 쓰지 않는다. 막혀도 화면에서 빠지는 것이 없다."""
+    with running_site(small_site(SitePage("/", "첫 화면", ()))) as running:
+        page, guard = running.open_guarded()
+        page.goto(running.site.service_url)
+        hides_content = {}
+        for source in HIDES_CONTENT:
+            seen_before = len(guard.blocked)
+            page.evaluate(f"() => {{ {source}; }}")
+            page.wait_for_timeout(200)
+            hides_content[source] = [item.hides_content for item in guard.blocked[seen_before:]]
+
+        assert hides_content == HIDES_CONTENT
+        assert [request.path for request in running.server.requests] == ["/"]
+
+
+def test_a_page_does_not_notice_that_its_visit_was_not_counted() -> None:
+    """실패했다고 알리면, 실제 사이트에는 없는 오류 화면을 보게 된다."""
+    apologise = "() => { document.body.textContent = '보내지 못했습니다'; }"
+    site = small_site(
+        SitePage(
+            "/", "첫 화면", (Block("<h1>첫 화면</h1>" + script(f"{WRITE}.catch({apologise})")),)
+        )
+    )
+    with running_site(site) as running:
+        page, _ = running.open_guarded()
+        page.goto(site.service_url)
+        page.wait_for_timeout(300)
+
+        assert page.locator("h1").inner_text() == "첫 화면"
+        for count in (COUNT_VISIT, COUNT_VISIT_HERE):
+            assert page.evaluate(f"() => {count}.then(() => 'sent', () => 'failed')") == "sent"
+
+
 def test_scripts_cannot_lead_the_page_away() -> None:
     site = small_site(SitePage("/", "첫 화면", (Block("<h1>첫 화면</h1>"),)))
     with running_site(site) as running:
@@ -306,7 +362,14 @@ def test_a_page_fetched_ahead_is_a_new_document_too() -> None:
 
 def test_a_beacon_belongs_to_the_click_that_sent_it() -> None:
     """비콘으로 쓰는 버튼이 시나리오에 남으면, 시나리오가 돌 때마다 서버에 쓴다."""
-    count_elsewhere = "navigator.sendBeacon('http://partner.example/count', 'a')"
+    count_elsewhere = "; ".join(
+        [
+            "navigator.sendBeacon('http://partner.example/count', 'a')",
+            COUNT_VISIT,
+            f"fetch('http://partner.example/count', {KEPT})",
+        ]
+    )
+    save_elsewhere = "fetch('http://partner.example/save', {method: 'POST'}).catch(() => {})"
     site = small_site(
         SitePage(
             "/",
@@ -314,10 +377,13 @@ def test_a_beacon_belongs_to_the_click_that_sent_it() -> None:
             (
                 Block(
                     f"""<button id="like" onclick="{BEACON}">좋아요</button>"""
+                    f"""<button id="follow" onclick="{COUNT_VISIT_HERE}">소식 받기</button>"""
                     f"""<button id="menu" onclick="{count_elsewhere}">메뉴</button>"""
+                    f"""<button id="save" onclick="{save_elsewhere}">저장</button>"""
                     '<a id="logout" href="/logout">나가기</a>'
                     + script(f"addEventListener('beforeunload', () => {BEACON})")
                     + script(f"addEventListener('pagehide', () => {BEACON})")
+                    + script(f"addEventListener('pagehide', () => fetch('/write', {KEPT}))")
                     + NEXT_LINK
                 ),
             ),
@@ -330,11 +396,13 @@ def test_a_beacon_belongs_to_the_click_that_sent_it() -> None:
 
         # 다른 호스트로 보내는 비콘은 방문자를 세는 것이라 버튼의 탓으로 보지 않는다.
         assert blamed_after(page, guard, "#menu") == set()
+        assert blamed_after(page, guard, "#save") == {"#save"}
         assert blamed_after(page, guard, "#logout") == {"#logout"}
         # 떠나려다 만 뒤에도 비콘을 알아본다.
         assert blamed_after(page, guard, "#like") == {"#like"}
-        assert [item.method for item in guard.blocked] == ["GET", "BEACON"]
-        # 떠나며 보내는 비콘은 링크마다 나가는 것이라 링크의 탓이 아니다.
+        assert blamed_after(page, guard, "#follow") == {"#follow"}
+        assert [item.method for item in guard.blocked] == ["BEACON", "GET", "BEACON", "BEACON"]
+        # 떠나며 보내는 것은 링크마다 나가는 방문 기록이라 링크의 탓이 아니다.
         assert blamed_after(page, guard, "#next") == set()
         assert page.url.endswith("/next")
         assert [request.path for request in running.server.requests] == ["/", "/next"]

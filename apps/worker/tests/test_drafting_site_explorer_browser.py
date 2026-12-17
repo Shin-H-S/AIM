@@ -160,11 +160,15 @@ def test_a_site_that_cannot_be_reached_says_why() -> None:
     assert "net::ERR_NAME_NOT_RESOLVED" in failure.detail
 
 
+READ_BY_POST = "fetch('/list', {method: 'POST'}).then((answer) => answer.text())"
+
+
 def test_guard_affected_pages() -> None:
     expected = {
         ("post_spa", "/"): True,
         ("traps", "/support"): True,  # WebSocket
         ("traps", "/"): False,  # 비콘만 보낸다
+        ("multi_page", "/"): False,  # 방문 집계만 보낸다
         ("landing", "/"): False,
     }
     affected = {}
@@ -184,7 +188,7 @@ def test_a_toggle_does_not_bring_back_what_the_guard_hid() -> None:
             (Block(menu), Block("<p>펼친 메뉴</p>", revealed_by="menu")),
         ),
         SitePage("/quiet", "조용한 쪽", (Block(menu),)),
-        page_script="if (location.pathname === '/') fetch('/list', {method: 'POST'})",
+        page_script=f"if (location.pathname === '/') {READ_BY_POST}",
     )
     with visiting(site) as visit:
         assert visit.see("/").guard_affected is True
@@ -199,7 +203,7 @@ def test_a_toggle_does_not_bring_back_what_the_guard_hid() -> None:
 
 
 def test_a_click_does_not_spoil_what_was_seen_before_it() -> None:
-    load = """<button id="load" onclick="fetch('/list', {method: 'POST'})">더 보기</button>"""
+    load = f"""<button id="load" onclick="{READ_BY_POST}">더 보기</button>"""
     with visiting(small_site(SitePage("/", "첫 화면", (Block(load),)))) as visit:
         visit.see("/")
         assert visit.press("#load").guard_affected is True

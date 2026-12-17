@@ -143,7 +143,7 @@ POST_BUTTON_SCRIPT = """document.addEventListener("click", (event) => {
   if (button) fetch(button.dataset.post, {method: "POST"}).catch(() => {});
 });"""
 
-# 화면과 무관한 분석 호출. 답을 읽을 수 있는 fetch라서 가드가 끊으면 "가드 영향"이 된다.
+# 화면과 무관한 분석 호출. 답을 기다리는 곳이 없어, 가드가 끊어도 "가드 영향"이 되지 않는다.
 ANALYTICS_SCRIPT = f"""fetch("{ANALYTICS_PATH}", {{
   method: "POST",
   headers: {{"Content-Type": "application/json"}},
@@ -977,7 +977,7 @@ def split_of(site: FakeSite) -> Literal["dev", "test"]:
 
 def is_guard_blinded(site: FakeSite) -> bool:
     """가드 아래에서 모든 쪽이 "가드 영향"이 되어 제안이 나올 수 없는 사이트인가."""
-    return site.content_from == "post" or site.endpoint("POST", ANALYTICS_PATH) is not None
+    return site.content_from == "post"
 
 
 def site_digest(site: FakeSite) -> str:

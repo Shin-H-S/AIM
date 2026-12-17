@@ -1,13 +1,15 @@
-"""고정 절차(A): 무엇을 열고, 한 번에 무엇을 묻고, 떨어진 초안을 어떻게 한 번 고치는지."""
+"""고정 절차(A): 무엇을 열고 누르는지, 두 번의 질문에 무엇을 싣는지."""
 
 import copy
+import json
 from collections.abc import Callable
+from typing import Any
 
 import pytest
 from aim_worker.scenario_drafting.draft_rules import DraftList
 from aim_worker.scenario_drafting.llm_client import DraftReply
 from aim_worker.scenario_drafting.page_summary import PageElement
-from aim_worker.scenario_drafting.policies import FixedPolicy
+from aim_worker.scenario_drafting.policies import MAX_PRESSES, FixedPolicy
 from aim_worker.scenario_drafting.screen_watch import PageFailure
 from aim_worker.scenario_drafting.session import EndReason, SessionResult, run_session
 from aim_worker.scenario_drafting.toolbox import BrowserToolbox, SessionLimits, ToolCall
@@ -18,10 +20,12 @@ from drafting_fakes import (
     FakeExplorer,
     FakeVerifier,
     Screen,
+    button,
     heading,
     link,
     llm_call,
     propose,
+    toggle,
 )
 
 OUTSIDE = PageElement(
@@ -73,7 +77,7 @@ def reply(*drafts: ToolCall, said: str = "초안들", stop_reason: str = "end_tu
 
 
 class FakeDraftModel:
-    """정해 둔 답을 차례로 낸다. 답이 떨어진 뒤에 부르면 StopIteration이 난다."""
+    """정해 둔 답을 차례로 낸다. 답이 떨어지면 더 낼 초안이 없다고 답한다."""
 
     def __init__(self, *replies: DraftReply) -> None:
         self.asked: list[list[MessageParam]] = []
@@ -85,7 +89,7 @@ class FakeDraftModel:
     ) -> DraftReply:
         self.asked.append(copy.deepcopy(messages))
         self.timeouts.append(timeout_seconds)
-        return next(self._replies)
+        return next(self._replies, reply())
 
 
 def run(
@@ -117,6 +121,11 @@ def text_of(message: MessageParam) -> str:
     return content
 
 
+def material_of(message: MessageParam) -> Any:
+    """질문에 실린 자료. 첫 문단은 부탁하는 말이다."""
+    return json.loads(text_of(message).partition("\n\n")[2])
+
+
 def test_opens_at_most_five_links_in_page_order() -> None:
     explorer = FakeExplorer(HOME, *PAGES)
     result = run(FakeDraftModel(reply()), explorer=explorer)
@@ -126,11 +135,90 @@ def test_opens_at_most_five_links_in_page_order() -> None:
     assert result.forbidden_attempts == 0
 
 
-def test_all_summaries_go_into_one_call() -> None:
+def test_menus_and_tabs_are_pressed_one_at_a_time() -> None:
+    """한 번 누른 화면에서 이어 누르면, 초안이 걸을 길과 달라진다. 그래서 다시 열고 누른다."""
+    home = Screen(
+        "/",
+        (
+            toggle("메뉴", "#menu"),
+            toggle("소개", "#about", is_open=True),
+            toggle("사용법", "#usage"),
+            button("저장", "#save"),
+            link("요금제", "/pricing"),
+        ),
+        text="홈 본문",
+    )
+    in_menu = (link("홈", "/"), link("문서", "/docs"), link("요금제", "/pricing"))
+    explorer = FakeExplorer(
+        home,
+        *PAGES,
+        clicks={
+            "#menu": Screen("/", in_menu, text="펼친 메뉴"),
+            "#usage": Screen("/", text="사용법 본문"),
+        },
+    )
+    model = FakeDraftModel()
+    run(model, explorer=explorer)
+
+    # 메뉴에서 나온 쪽은 홈에 있던 링크 다음에 연다.
+    assert explorer.asked == ["/", "#menu", "/", "#usage", "/pricing", "/docs"]
+    screens = material_of(model.asked[0][0])
+    assert [(screen["text"], screen.get("after_click")) for screen in screens] == [
+        ("홈 본문", None),
+        ("펼친 메뉴", {"ref": "1-1", "text": "메뉴"}),
+        ("사용법 본문", {"ref": "3-3", "text": "사용법"}),
+        ("/pricing 본문", None),
+        ("/docs 본문", None),
+    ]
+
+
+def test_what_repeats_on_every_page_is_pressed_once() -> None:
+    menu = toggle("메뉴", "#menu")
+    home = Screen("/", (menu, link("요금제", "/pricing")))
+    pricing = Screen("/pricing", (menu, toggle("월간", "#monthly")))
+    explorer = FakeExplorer(home, pricing, clicks={"#menu": home, "#monthly": pricing})
+    run(FakeDraftModel(), explorer=explorer)
+
+    assert explorer.asked == ["/", "#menu", "/pricing", "#monthly"]
+
+
+def test_presses_are_limited() -> None:
+    questions = tuple(toggle(f"질문 {number}", f"#q{number}") for number in range(9))
+    home = Screen("/", (*questions, link("요금제", "/pricing")))
+    opened = {question.selector: home for question in questions if question.selector}
+    explorer = FakeExplorer(home, *PAGES, clicks=opened)
+    run(FakeDraftModel(), explorer=explorer)
+
+    assert explorer.asked == ["/", "#q0", *_reopened(range(1, MAX_PRESSES)), "/pricing"]
+
+
+def _reopened(numbers: range) -> list[str]:
+    return [step for number in numbers for step in ("/", f"#q{number}")]
+
+
+def test_screens_behind_a_failed_or_writing_press_are_left_out() -> None:
+    home = Screen(
+        "/", (toggle("막힌 것", "#stuck"), toggle("쓰는 것", "#write"), toggle("메뉴", "#menu"))
+    )
+    explorer = FakeExplorer(
+        home,
+        clicks={
+            "#stuck": PageFailure(reason="not_clicked", detail="가려진 요소"),
+            "#write": Screen("/", text="쓴 뒤의 화면"),
+            "#menu": Screen("/", text="펼친 메뉴"),
+        },
+        unsafe={"#write"},
+    )
+    model = FakeDraftModel()
+    run(model, explorer=explorer)
+
+    assert [screen["text"] for screen in material_of(model.asked[0][0])] == ["", "펼친 메뉴"]
+
+
+def test_all_summaries_go_into_the_first_question() -> None:
     model = FakeDraftModel(reply(draft("첫 화면")))
     result = run(model)
 
-    assert len(model.asked) == len(result.llm_calls) == 1
     (question,) = model.asked[0]
     assert question["role"] == "user"
     shown = ["언제나 켜져 있는 모니터링", *(screen.text for screen in PAGES[:5])]
@@ -164,18 +252,61 @@ def test_failed_drafts_are_fixed_once() -> None:
     assert [question] == model.asked[0]
     assert answer == {"role": "assistant", "content": first.content}
     assert errors["role"] == "user"
-    assert all(text in text_of(errors) for text in ("요금", "was lost", "문서", "본 글이 아닙니다"))
-    assert "첫 화면" not in text_of(errors)
+    failed = material_of(errors)["failed"]
+    assert [item["name"] for item in failed] == ["요금", "문서"]
+    assert "was lost" in str(failed[0])
+    assert "본 글이 아닙니다" in str(failed[1])
     assert [proposal.name for proposal in result.proposals] == ["첫 화면", "요금"]
     assert result.end_reason == EndReason.FINISHED
 
 
-def test_a_repeated_draft_is_not_worth_another_call() -> None:
+def test_a_repeated_draft_is_not_sent_back() -> None:
     model = FakeDraftModel(reply(draft("첫 화면"), draft("소개 문구")))
     result = run(model)
 
-    assert len(model.asked) == 1
+    assert material_of(model.asked[1][-1])["failed"] == []
     assert [proposal.name for proposal in result.proposals] == ["첫 화면"]
+
+
+def test_what_no_draft_checked_is_asked_about_once() -> None:
+    home = Screen("/", (heading("모니터링", "#hero"), link("요금제", "/pricing")), text="모니터링")
+    pricing = Screen("/pricing", (heading("요금제", "#plans"),), text="9,900원")
+    hero = propose("첫 화면", ("navigate", "/"), ("assert_element_exists", "1-1"))
+    plans = propose("요금", ("navigate", "/pricing"), ("assert_element_exists", "2-1"))
+    model = FakeDraftModel(reply(hero), reply(plans))
+    result = run(model, explorer=FakeExplorer(home, pricing))
+
+    assert len(model.asked) == 2
+    assert material_of(model.asked[1][-1]) == {
+        "failed": [],
+        "left": [
+            {"path": "/", "not_checked": {"1-2": "요금제"}},
+            {"path": "/pricing", "not_checked": {"2-1": "요금제"}},
+        ],
+        "proposals_left": 4,
+    }
+    assert [proposal.name for proposal in result.proposals] == ["첫 화면", "요금"]
+    assert result.end_reason == EndReason.FINISHED
+
+
+def test_menus_beyond_the_limit_are_not_mentioned() -> None:
+    """모델이 직접 누를 수 없으니 알려도 할 수 있는 일이 없다."""
+    questions = tuple(toggle(f"질문 {number}", f"#q{number}") for number in range(9))
+    opened = {question.selector: Screen("/") for question in questions if question.selector}
+    model = FakeDraftModel()
+    run(model, explorer=FakeExplorer(Screen("/", questions), clicks=opened))
+
+    assert "질문 5" in text_of(model.asked[1][-1])
+    assert "질문 6" not in text_of(model.asked[1][-1])
+
+
+def test_there_is_no_second_question_when_everything_is_checked() -> None:
+    hero = propose("첫 화면", ("navigate", "/"), ("assert_element_exists", "1-1"))
+    model = FakeDraftModel(reply(hero))
+    result = run(model, explorer=FakeExplorer(Screen("/", (heading("모니터링", "#hero"),))))
+
+    assert len(model.asked) == 1
+    assert (len(result.proposals), result.end_reason) == (1, EndReason.FINISHED)
 
 
 @pytest.mark.parametrize(
@@ -209,7 +340,7 @@ def test_the_model_gets_all_the_time_that_is_left() -> None:
     model, explorer = FakeDraftModel(reply()), FakeExplorer(HOME, *PAGES)
     run(model, explorer=explorer, seconds_left=lambda: 240 - 10 * len(explorer.asked))
 
-    assert model.timeouts == [180]
+    assert model.timeouts == [180, 180]
 
 
 def test_links_are_judged_by_every_name_they_have() -> None:

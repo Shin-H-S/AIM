@@ -189,6 +189,28 @@ def test_nothing_starts_when_the_request_is_refused(
     assert not (folder / "live").exists()
 
 
+def test_the_session_is_recorded_before_anything_runs_again(folder: Path) -> None:
+    """세션에는 돈이 들었다. 다시 돌리다가 멈춰도 그 기록은 남아야 한다."""
+
+    def stop(steps: Sequence[TestStep]) -> ScenarioExecutionResult:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        run_live.main(command(), draft=FakeDraft("홈"), run_scenario=stop)
+
+    live = recorded(folder)
+    assert (live.result.proposals, live.reruns) == ([scenario("홈")], [])
+
+
+def test_nothing_is_paid_for_when_there_is_no_place_for_the_record(folder: Path) -> None:
+    (folder / "live").write_text("폴더가 아니라 파일이다", encoding="utf-8")
+    draft = FakeDraft("홈")
+    with pytest.raises(FileExistsError):
+        run_live.main(command(), draft=draft, run_scenario=FakeRunner())
+
+    assert draft.service_urls == []
+
+
 def test_an_earlier_record_is_kept(folder: Path, capsys: pytest.CaptureFixture[str]) -> None:
     run_live.main(command(), draft=FakeDraft("홈"), run_scenario=FakeRunner())
     before = recorded(folder)

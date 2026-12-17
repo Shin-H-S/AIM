@@ -120,7 +120,7 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     except UrlValidationError as error:
         parser.error(f"--url: {error}")
     if options.out.exists():
-        parser.error(f"--out: {options.out} already holds a run")
+        parser.error(f"--out: {options.out} already exists")
     return options
 
 
@@ -140,6 +140,9 @@ def main(
         limits=SessionLimits(),
     )
     policy = policy_for(config, service_url=options.url, system_prompt=prompt, client=open_client())
+    # 세션에는 돈이 든다. 적을 자리부터 잡고, 다시 돌리다가 멈춰도 남도록 세션을 먼저 적는다.
+    options.out.parent.mkdir(parents=True, exist_ok=True)
+    options.out.touch()
     result = draft(
         service_url=options.url,
         policy=CostCapped(policy, max_cost_usd=options.max_cost_usd),
@@ -150,9 +153,11 @@ def main(
         config=config,
         result=result,
         cost_usd=cost_usd(result.llm_calls),
-        reruns=[run_again(scenario, run_scenario) for scenario in result.proposals],
+        reruns=[],
     )
-    options.out.parent.mkdir(parents=True, exist_ok=True)
+    options.out.write_text(live.model_dump_json(indent=2), encoding="utf-8")
+    reruns = [run_again(scenario, run_scenario) for scenario in result.proposals]
+    live = live.model_copy(update={"reruns": reruns})
     options.out.write_text(live.model_dump_json(indent=2), encoding="utf-8")
     print(render(live))
     return 1 if result.end_reason == EndReason.ERROR else 0

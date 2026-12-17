@@ -25,6 +25,7 @@ from drafting_fakes import (
     link,
     open_page,
     propose,
+    toggle,
 )
 from pydantic import ValidationError
 
@@ -114,6 +115,17 @@ def test_click_shows_the_new_screen() -> None:
 
     assert [element["text"] for element in elements_of(result)] == ["메뉴", "문서"]
     assert bench.explorer.asked == ["/", "#menu"]
+
+
+def test_only_screens_without_an_address_say_what_was_pressed() -> None:
+    bench = Bench(clicks={'a[href="/pricing"]': PRICING})
+    menu: Any = bench.call(click("1-3")).content["page"]
+    home: Any = bench.call(open_page("/")).content["page"]
+    pricing: Any = bench.call(click("3-2")).content["page"]
+
+    assert menu["after_click"] == {"ref": "1-3", "text": "메뉴"}
+    assert "after_click" not in home
+    assert "after_click" not in pricing
 
 
 @pytest.mark.parametrize(
@@ -268,6 +280,57 @@ def test_same_steps_are_merged() -> None:
     assert len(bench.toolbox.proposals) == len(bench.verifier.asked) == 1
 
 
+def test_the_first_finish_tells_what_is_left_and_the_second_ends() -> None:
+    bench = Bench()
+    bench.call(propose("첫 화면", OPEN, HERO))
+    bench.call(click("1-3"))
+    review = bench.call(finish())
+
+    assert (review.is_error, review.refusal) == (False, None)
+    assert review.content == {
+        "finished": False,
+        "proposals_left": 4,
+        "left": [
+            {
+                "path": "/",
+                "not_checked": {
+                    "1-3": "메뉴",
+                    "1-4": "저장",
+                    "1-5": "계정 삭제",
+                    "1-2": "요금제",
+                    "1-6": "로그아웃",
+                },
+            },
+            {
+                "path": "/",
+                "after_click": {"ref": "1-3", "text": "메뉴"},
+                "not_checked": {"2-2": "문서"},
+            },
+        ],
+        "tool_calls_left": 26,
+    }
+    assert bench.call(finish()).content == {"finished": True, "tool_calls_left": 25}
+
+
+def test_menus_that_were_pressed_are_not_offered_again() -> None:
+    menu, tab = toggle("메뉴", "#menu"), toggle("사용법", "#usage")
+    bench = Bench(Screen("/", (menu, tab)))
+    bench.call(click("1-1"))
+    left: Any = bench.call(finish()).content["left"]
+
+    assert left[0]["not_pressed"] == {"1-2": "사용법"}
+
+
+@pytest.mark.parametrize("is_last_call", [True, False])
+def test_finishing_at_once_when_nothing_can_be_added(is_last_call: bool) -> None:
+    everything = Screen("/", (heading("언제나 켜져 있는 모니터링", "#hero"),))
+    bench = Bench(tool_calls=2) if is_last_call else Bench(everything)
+    if not is_last_call:
+        bench.call(propose("첫 화면", OPEN, HERO))
+
+    assert bench.call(finish()).content["finished"] is True
+
+
 @pytest.mark.parametrize("is_rule_on", [True, False])
 def test_guard_affected_rule_can_be_switched_off(is_rule_on: bool) -> None:
     orders = Screen("/orders", (heading("주문 목록", "#orders"),), is_guard_affected=True)
@@ -277,6 +340,8 @@ def test_guard_affected_rule_can_be_switched_off(is_rule_on: bool) -> None:
 
     # 규칙을 끄고 잴 때는 모델에게도 표시하지 않는다. 보이면 스스로 피한다.
     assert page.get("guard_affected", False) is is_rule_on
+    left: Any = bench.call(finish()).content["left"]
+    assert [screen["path"] for screen in left] == ["/"]
     assert result.refusal == (OTHER if is_rule_on else None)
     assert len(bench.toolbox.proposals) == (0 if is_rule_on else 1)
     assert bench.toolbox.diagnostics().guard_affected_pages == 1

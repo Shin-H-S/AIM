@@ -33,6 +33,7 @@ def raw(**details: Any) -> RawElement:
         "submits": False,
         "disabled": False,
         "opens_elsewhere": False,
+        "is_open": False,
     }
     return RawElement.model_validate(values | details)
 
@@ -229,6 +230,33 @@ def test_a_separate_name_is_shown_next_to_the_text() -> None:
             "can_press": True,
         }
     ]
+
+
+def test_what_is_only_found_by_its_words_says_so() -> None:
+    """글을 새로 쓰면 못 찾는다. 소개 문구에 쓰면 거짓 경보가 된다."""
+    page = summary(
+        element(1, kind="heading", text="봄맞이 행사", selector='text="봄맞이 행사"'),
+        element(2, selector='text="열기"'),
+        element(3),
+    )
+
+    shown: Any = summary_for_model(page)
+
+    assert shown["headings"] == [{"ref": "3-1", "text": "봄맞이 행사", "by_text": True}]
+    assert [item.get("by_text") for item in shown["elements"]] == [True, None]
+
+
+def test_what_was_opened_by_a_click_says_so() -> None:
+    page = summary(
+        element(1, kind="tab", text="사용법", is_open=True),
+        element(2, kind="tab", text="소개"),
+        after_click=element(5, kind="tab", text="사용법" * 30),
+    )
+
+    shown: Any = summary_for_model(page)
+
+    assert shown["after_click"] == {"ref": "3-5", "text": ("사용법" * 30)[:60]}
+    assert [item.get("is_open") for item in shown["elements"]] == [True, None]
 
 
 def test_long_pages_are_cut_and_say_so() -> None:

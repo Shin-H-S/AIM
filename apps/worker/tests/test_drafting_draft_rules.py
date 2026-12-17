@@ -275,7 +275,7 @@ def test_references_remember_where_they_were_seen() -> None:
     assert seen.selector == "#orders"
     assert sightings.element("9-9") is None
     assert sightings.observation_of("2-1") == 2
-    assert sightings.observations == (1, 2)
+    assert [page.observation for page in sightings.pages] == [1, 2]
 
 
 def test_steps_are_limited_to_what_can_be_checked_safely() -> None:

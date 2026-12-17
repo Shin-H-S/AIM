@@ -122,8 +122,8 @@ class Sightings:
         return frozenset(self._unsafe)
 
     @property
-    def observations(self) -> tuple[int, ...]:
-        return tuple(self._pages)
+    def pages(self) -> tuple[PageSummary, ...]:
+        return tuple(self._pages.values())
 
 
 class DraftRejectedError(Exception):

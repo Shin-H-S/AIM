@@ -24,6 +24,7 @@ MAX_HEADER_ELEMENTS = 15
 MAX_FOOTER_ELEMENTS = 5
 
 DEFAULT_PORTS = {"http": 80, "https": 443}
+BY_TEXT = "text="
 PLAIN_ID = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 # 셀렉터의 큰따옴표 안에 그대로 넣을 수 있는 글.
 QUOTABLE = re.compile(r'[^"\\\x00-\x1f]+')
@@ -49,6 +50,7 @@ class RawElement(BaseModel):
     submits: bool
     disabled: bool
     opens_elsewhere: bool  # 새 창이나 내려받기
+    is_open: bool  # 이미 골라진 탭이나 펼쳐진 메뉴
 
 
 class PageElement(BaseModel, frozen=True):
@@ -59,6 +61,12 @@ class PageElement(BaseModel, frozen=True):
     can_press: bool
     selector: str | None
     path: str | None  # 같은 오리진 링크가 가는 곳. 쿼리는 남기고 # 뒤는 뺀다
+    is_open: bool = False
+
+    @property
+    def is_found_by_text(self) -> bool:
+        """글로만 찾을 수 있는 요소인가. 글을 새로 쓰면 요소가 그대로 있어도 못 찾는다."""
+        return self.selector is not None and self.selector.startswith(BY_TEXT)
 
     @property
     def full_name(self) -> str:
@@ -74,6 +82,7 @@ class PageSummary(BaseModel, frozen=True):
     elements: tuple[PageElement, ...]
     omitted: int
     guard_affected: bool
+    after_click: PageElement | None = None  # 주소가 아니라 이것을 눌러서 나온 화면이면
 
 
 def looks_generated(element_id: str) -> bool:
@@ -102,7 +111,7 @@ def selector_candidates(element: RawElement) -> list[str]:
     # 입력의 글은 이름표의 것이라 글로 찾으면 이름표가 나온다.
     is_short = len(element.text) <= MAX_ELEMENT_CHARS
     if element.kind != "input" and is_short and QUOTABLE.fullmatch(element.text):
-        candidates.append(f'text="{element.text}"')
+        candidates.append(f'{BY_TEXT}"{element.text}"')
     if element.aria_label and QUOTABLE.fullmatch(element.aria_label):
         candidates.append(f'[aria-label="{element.aria_label}"]')
     return candidates
@@ -163,33 +172,43 @@ def choose_elements(elements: Sequence[RawElement]) -> list[int]:
     return sorted(headings[:MAX_HEADINGS] + edges + body[: MAX_ELEMENTS - len(edges)])
 
 
+def way_to(summary: PageSummary) -> dict[str, object]:
+    """이 화면에 이르는 길. 주소만 열어서는 나오지 않는 화면이면 누른 요소도 적는다."""
+    way: dict[str, object] = {"path": mask_secret_values(summary.path)}
+    if (clicked := summary.after_click) is not None:
+        way["after_click"] = {"ref": clicked.ref, "text": shown_text(clicked.text)}
+    return way
+
+
 def summary_for_model(summary: PageSummary, *, unsafe: Collection[str] = ()) -> dict[str, object]:
     """모델에게 보일 모양. unsafe는 눌러 보니 안전하지 않았던 셀렉터들이다."""
     headings: list[dict[str, object]] = []
     elements: list[dict[str, object]] = []
     for element in summary.elements:
+        by_text: dict[str, object] = {"by_text": True} if element.is_found_by_text else {}
         if element.kind == "heading":
-            text = _shown(element.text, MAX_HEADING_CHARS)
-            headings.append({"ref": element.ref, "text": text})
+            text = shown_text(element.text, MAX_HEADING_CHARS)
+            headings.append({"ref": element.ref, "text": text} | by_text)
             continue
         shown: dict[str, object] = {
             "ref": element.ref,
             "kind": element.kind,
-            "text": _shown(element.text, MAX_ELEMENT_CHARS),
+            "text": shown_text(element.text),
             "can_press": element.can_press and element.selector not in unsafe,
         }
         if element.label is not None:
-            shown["label"] = _shown(element.label, MAX_ELEMENT_CHARS)
+            shown["label"] = shown_text(element.label)
         if element.path is not None:
             shown["path"] = mask_secret_values(element.path)
-        elements.append(shown)
+        if element.is_open:
+            shown["is_open"] = True
+        elements.append(shown | by_text)
 
-    page: dict[str, object] = {
-        "path": mask_secret_values(summary.path),
-        "title": _shown(summary.title, MAX_HEADING_CHARS),
+    page = way_to(summary) | {
+        "title": shown_text(summary.title, MAX_HEADING_CHARS),
         "headings": headings,
         "elements": elements,
-        "text": _shown(summary.body_text, MAX_BODY_CHARS),
+        "text": shown_text(summary.body_text, MAX_BODY_CHARS),
     }
     if len(summary.body_text) > MAX_BODY_CHARS:
         page["text_is_cut"] = True
@@ -200,6 +219,6 @@ def summary_for_model(summary: PageSummary, *, unsafe: Collection[str] = ()) -> 
     return page
 
 
-def _shown(text: str, limit: int) -> str:
+def shown_text(text: str, limit: int = MAX_ELEMENT_CHARS) -> str:
     # 먼저 가리고 자른다. 거꾸로 하면 잘린 비밀값의 앞부분이 남을 수 있다.
     return mask_secret_values(text)[:limit]

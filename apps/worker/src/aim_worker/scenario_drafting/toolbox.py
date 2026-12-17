@@ -1,7 +1,7 @@
 """정책이 부를 수 있는 도구 넷. 그 밖의 일은 할 방법이 없고, 금지와 상한은 여기서 코드로 지킨다."""
 
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import asdict
 
 from aim_api.schemas.scenario import TestScenarioCreate
@@ -18,6 +18,7 @@ from aim_worker.scenario_drafting.forbidden import Refusal, RefusalKind, mistake
 from aim_worker.scenario_drafting.page_summary import PageSummary, summary_for_model
 from aim_worker.scenario_drafting.screen_watch import PageFailure
 from aim_worker.scenario_drafting.site_explorer import Explorer
+from aim_worker.scenario_drafting.unchecked import what_is_left
 from aim_worker.scenario_drafting.verification import Verification
 
 
@@ -93,15 +94,17 @@ class BrowserToolbox:
         self._sightings = Sightings()
         self._shown: int | None = None  # 보여 준 화면 가운데 브라우저가 아직 머무는 것
         self._places: set[str] = set()
+        self._pressed: set[str] = set()  # 누른 요소의 참조 번호
         self._attempts: Counter[str] = Counter()  # 초안 이름마다 낸 횟수
+        self._passed: list[ScenarioDraft] = []  # 제안이 된 초안
+        self._has_told_what_is_left = False
         self._left_host_pages = 0
         self._other_refusals = 0
 
     def call(self, call: ToolCall) -> ToolResult:
         self.calls_made += 1
         result = self._run(call)
-        calls_left = self._limits.tool_calls - self.calls_made
-        content = result.content | {"tool_calls_left": calls_left}
+        content = result.content | {"tool_calls_left": self._calls_left}
         return result.model_copy(update={"content": content})
 
     def diagnostics(self) -> SessionDiagnostics:
@@ -112,6 +115,10 @@ class BrowserToolbox:
             guard_affected_pages=len(self._guard_affected()),
             other_refusals=self._other_refusals,
         )
+
+    @property
+    def _calls_left(self) -> int:
+        return self._limits.tool_calls - self.calls_made
 
     def _run(self, call: ToolCall) -> ToolResult:
         if call.name not in TOOL_ARGUMENTS:
@@ -130,7 +137,7 @@ class BrowserToolbox:
             case ScenarioDraft():
                 return self._propose(arguments)
             case _:
-                return ToolResult(content={"finished": True})
+                return self._finish()
 
     def _open_page(self, path: str) -> ToolResult:
         if refusal := self._sightings.path_refusal(path) or self._page_limit_refusal(path):
@@ -141,6 +148,7 @@ class BrowserToolbox:
     def _click(self, ref: str) -> ToolResult:
         if refusal := self._click_refusal(ref):
             return self._refuse(refusal)
+        self._pressed.add(ref)
         selector = self._sightings.selector_of(ref)
         clicked = self._explorer.click(selector)
         notes: dict[str, object] = {}
@@ -150,9 +158,13 @@ class BrowserToolbox:
                 "서버에 쓰기 요청을 보내려 해서 막았습니다. 다시 쓸 수 없습니다."
             )
         seen = clicked.page
-        if isinstance(seen, PageSummary) and (refusal := self._page_limit_refusal(seen.path)):
-            self._shown = None
-            return self._refuse(refusal, **notes)
+        if isinstance(seen, PageSummary):
+            if refusal := self._page_limit_refusal(seen.path):
+                self._shown = None
+                return self._refuse(refusal, **notes)
+            element = self._sightings.element(ref)
+            if element is not None and element.path is None:  # 링크로 간 쪽은 주소로도 열린다
+                seen = seen.model_copy(update={"after_click": element})
         return self._show(seen, **notes)
 
     def _click_refusal(self, ref: str) -> Refusal | None:
@@ -196,7 +208,7 @@ class BrowserToolbox:
                 draft,
                 service_url=self._service_url,
                 sightings=self._sightings,
-                guard_affected=self._guard_affected() if self._limits.reject_guard_affected else (),
+                guard_affected=self._unusable(),
             )
         except DraftRejectedError as error:
             return self._refuse(Refusal(error.kind, str(error)), revisions_left=revisions_left)
@@ -210,12 +222,8 @@ class BrowserToolbox:
             self._sightings.mark_unsafe(selector)
         if verification.passed:
             self.proposals.append(scenario)
-            return ToolResult(
-                content={
-                    "verified": True,
-                    "proposals_left": self._limits.proposals - len(self.proposals),
-                }
-            )
+            self._passed.append(draft)
+            return ToolResult(content={"verified": True, "proposals_left": self._proposals_left})
         content: dict[str, object] = {"verified": False, "revisions_left": revisions_left}
         if verification.failed_step is not None:
             content["failed_step"] = asdict(verification.failed_step)
@@ -229,12 +237,35 @@ class BrowserToolbox:
             content["ran_out_of_time"] = True
         return ToolResult(content=content, is_error=True)
 
+    def _finish(self) -> ToolResult:
+        """처음에는 빠뜨린 것이 없는지 보게 하고, 두 번째에는 마친다."""
+        left = what_is_left(
+            self._sightings,
+            passed=self._passed,
+            pressed=self._pressed,
+            guard_affected=self._unusable(),
+        )
+        if self._has_told_what_is_left or not left or self._calls_left == 0:
+            return ToolResult(content={"finished": True})
+        self._has_told_what_is_left = True
+        return ToolResult(
+            content={"finished": False, "proposals_left": self._proposals_left, "left": left}
+        )
+
+    @property
+    def _proposals_left(self) -> int:
+        return self._limits.proposals - len(self.proposals)
+
+    def _unusable(self) -> Collection[int]:
+        """초안이 기댈 수 없는 관찰의 번호들."""
+        return self._guard_affected() if self._limits.reject_guard_affected else ()
+
     def _guard_affected(self) -> list[int]:
         # 요약한 뒤에 늦게 막힌 요청도 있어 쓸 때마다 다시 묻는다.
         return [
-            observation
-            for observation in self._sightings.observations
-            if self._explorer.guard_affected(observation)
+            page.observation
+            for page in self._sightings.pages
+            if self._explorer.guard_affected(page.observation)
         ]
 
     def _refuse(self, refusal: Refusal, **notes: object) -> ToolResult:

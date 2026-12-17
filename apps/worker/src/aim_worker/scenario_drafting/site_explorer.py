@@ -66,6 +66,7 @@ READ_PAGE_SCRIPT = """() => {
   // 머리말과 바닥글 안의 메뉴는 서로 다른 구획이다. 본문 안의 머리말은 본문이다.
   const landmarkOf = (node) =>
     ['main', 'header', 'footer', 'nav'].find((tag) => node.closest(tag)) || null;
+  const OPEN = '[aria-selected=true], [aria-expanded=true], details[open] > summary';
   const opensElsewhere = (node) => {
     const target = (node.getAttribute('target') || '').toLowerCase();
     return node.hasAttribute('download') || !['', '_self', '_top', '_parent'].includes(target);
@@ -90,6 +91,7 @@ READ_PAGE_SCRIPT = """() => {
       submits: node.matches('[type=submit], [type=image]'),
       disabled: node.matches(':disabled') || node.getAttribute('aria-disabled') === 'true',
       opens_elsewhere: opensElsewhere(node),
+      is_open: node.matches(OPEN),
     };
   });
   const body = document.body ? document.body.innerText : '';
@@ -246,6 +248,7 @@ class SiteExplorer:
                     can_press=selector is not None and can_press(raw, page_url=seen.base),
                     selector=selector,
                     path=path_in_site(raw.href, page_url=seen.base) if raw.href else None,
+                    is_open=raw.is_open,
                 )
             )
         # 여기까지 nodes를 읽을 수 있었으니 그사이 다른 문서로 넘어가지 않았다.

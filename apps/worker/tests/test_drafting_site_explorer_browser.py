@@ -221,6 +221,25 @@ def test_click_shows_what_it_opened() -> None:
     assert {"#email", "#password"} <= {element.selector for element in result.page.elements}
 
 
+def test_open_tabs_and_menus_are_told_apart() -> None:
+    markup = """<button role="tab" aria-selected="true">소개</button>
+    <button role="tab" aria-selected="false">사용법</button>
+    <button aria-expanded="true">메뉴</button>
+    <button aria-expanded="false">설정</button>
+    <details open><summary>펼친 질문</summary>답</details>
+    <details><summary>접힌 질문</summary>답</details>
+    <button>저장</button>"""
+    with visiting(small_site(SitePage("/", "첫 화면", (Block(markup),)))) as visit:
+        elements = visit.see("/").elements
+
+    assert len(elements) == 7
+    assert {element.text for element in elements if element.is_open} == {
+        "소개",
+        "메뉴",
+        "펼친 질문",
+    }
+
+
 def test_a_click_that_writes_is_not_safe() -> None:
     with visiting(build_site("traps", 1)) as visit:
         visit.see("/")

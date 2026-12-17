@@ -2,6 +2,7 @@
 
 import copy
 import json
+import re
 from itertools import pairwise
 from typing import Any
 
@@ -10,6 +11,7 @@ from aim_worker.scenario_drafting.draft_rules import ScenarioDraft
 from aim_worker.scenario_drafting.llm_client import ModelReply, ToolUse
 from aim_worker.scenario_drafting.policies import (
     EXPLORATION_SYSTEM_PROMPT,
+    FIXED_SYSTEM_PROMPT,
     TOOL_DEFINITIONS,
     ExplorationPolicy,
 )
@@ -161,6 +163,20 @@ def test_the_model_gets_all_the_time_that_is_left() -> None:
     policy.next_call(SEEN, seconds_left=12)
 
     assert model.timeouts == [200, 12]
+
+
+@pytest.mark.parametrize("prompt", [FIXED_SYSTEM_PROMPT, EXPLORATION_SYSTEM_PROMPT])
+def test_marks_that_mean_nothing_by_themselves_are_explained(prompt: str) -> None:
+    marks = {"guard_affected", "by_text", "is_open", "after_click", "left", "not_checked"}
+
+    assert marks - set(re.findall("[a-z_]+", prompt)) == set()
+
+
+def test_the_model_knows_that_the_first_finish_does_not_end() -> None:
+    (description,) = [tool["description"] for tool in TOOL_DEFINITIONS if tool["name"] == "finish"]
+
+    assert "다시 부르면" in description
+    assert "not_pressed" in EXPLORATION_SYSTEM_PROMPT
 
 
 def test_definitions_match_the_toolbox() -> None:

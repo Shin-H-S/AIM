@@ -175,7 +175,7 @@ def test_unsafe_click_is_remembered() -> None:
 def test_what_verification_finds_unsafe_is_remembered_too() -> None:
     unsafe = Verification(passed=False, unsafe_selectors=frozenset({"#menu"}))
     bench = Bench(verifier=FakeVerifier(unsafe))
-    result = bench.call(propose("메뉴", OPEN, ("click", "1-3"), HERO))
+    result = bench.call(propose("메뉴", OPEN, ("click", "1-3"), ("assert_url", "/menu")))
 
     assert result.content["verified"] is False
     assert result.content["unsafe_steps"] == [2]

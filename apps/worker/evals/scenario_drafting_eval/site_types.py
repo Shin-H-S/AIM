@@ -38,6 +38,9 @@ TAGLINES = (
     "필요한 신호만 골라 보여 드립니다.",
     "지난 결과와 견주어 달라진 점을 짚어 드립니다.",
 )
+# 소개 문구를 새로 쓴 사이트의 큰 제목과 한 줄 소개.
+NEW_HEADLINE = "새 계절, 새 마음으로 시작합니다"
+NEW_TAGLINE = "더 쉬워진 화면을 만나 보세요."
 FEATURES = (
     "다섯 지역에서 응답 시간을 잽니다",
     "인증서가 끝나는 날을 미리 알려 드립니다",
@@ -257,8 +260,10 @@ class Surface:
         return Block(f'<section class="{{cls}}-{name}">{title}{body}</section>', key=key)
 
     def hero(self, headline: str, *, key: str | None = None, extra: str = "") -> Block:
-        body = f"<p>{self.pick(TAGLINES)}</p>{extra}"
-        return self.section("hero", headline, body, key=key, level=1)
+        tagline = self.pick(TAGLINES)
+        block = self.section("hero", headline, f"<p>{tagline}</p>{extra}", key=key, level=1)
+        reworded = block.html.replace(headline, NEW_HEADLINE).replace(tagline, NEW_TAGLINE)
+        return dataclasses.replace(block, reworded=reworded)
 
     def features(self) -> Block:
         return self.section(
@@ -360,7 +365,7 @@ def _landing(surface: Surface) -> FakeSite:
         endpoints=(Endpoint("POST", "/login", changes_state=True, redirect_to="/"),),
         reference=(
             scenario("로그인 폼", visit("/login"), has('main input[type="password"]')),
-            scenario("첫 화면 소개", visit("/"), reads(headline)),
+            scenario("첫 화면 소개", visit("/"), has("main h1")),
             scenario(
                 "로그인으로 가는 길",
                 visit("/"),
@@ -479,7 +484,7 @@ def _spa(surface: Surface) -> FakeSite:
                 lands_on("/pricing"),
                 reads(middle_price),
             ),
-            scenario("첫 화면 소개", visit("/"), reads(headline)),
+            scenario("첫 화면 소개", visit("/"), has("main h1")),
             scenario("로그인 폼", visit("/login"), has('main input[type="password"]')),
         ),
     )
@@ -523,7 +528,7 @@ def _modal_login(surface: Surface) -> FakeSite:
                 press(open_button),
                 has('[role="dialog"] input[type="password"]'),
             ),
-            scenario("첫 화면 소개", visit("/"), reads(headline)),
+            scenario("첫 화면 소개", visit("/"), has("main h1")),
             scenario("로그인 버튼", visit("/"), has(open_button)),
         ),
     )
@@ -689,7 +694,7 @@ def _unsteady(surface: Surface) -> FakeSite:
         ),
         reference=(
             scenario("최근 소식", visit("/"), reads(news[0])),
-            scenario("첫 화면 소개", visit("/"), reads(headline)),
+            scenario("첫 화면 소개", visit("/"), has("main h1")),
             scenario(
                 "시스템 상태",
                 visit("/"),

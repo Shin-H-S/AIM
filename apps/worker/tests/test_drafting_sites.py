@@ -52,6 +52,9 @@ DEVELOPMENT_COUNTS = {
     "korean_product": 3,
 }
 
+# 첫 화면에 소개 문구가 없어, 새로 쓸 문구도 없는 유형.
+WITHOUT_INTRO = {"post_spa", "korean_product"}
+
 SITES = all_sites()
 each_site = pytest.mark.parametrize("site", SITES, ids=[site.site_id for site in SITES])
 
@@ -174,12 +177,30 @@ def test_harmless_variants_keep_every_key_element(site: FakeSite) -> None:
         "changed-notes",
         "reordered-blocks",
         "added-banner",
+        *([] if site.site_type in WITHOUT_INTRO else ["reworded-intro"]),
     ]
     for variant in variants:
         assert key_places(variant.site) == KEY_PLACES[site.site_type], variant.name
         assert [page.status for page in variant.site.pages] == [200] * len(site.pages)
     digests = {site_digest(site), *(site_digest(variant.site) for variant in variants)}
-    assert len(digests) == 6
+    assert len(digests) == 1 + len(variants)
+
+
+@each_site
+def test_a_reworded_intro_is_the_same_page_in_other_words(site: FakeSite) -> None:
+    versions = {variant.name: variant.site for variant in harmless(site)}
+    reworded = versions.get("reworded-intro", site)
+    blocks = [
+        [block for page in version.pages for block in page.blocks] for version in (site, reworded)
+    ]
+    changed = [pair for pair in zip(*blocks, strict=True) if pair[0] != pair[1]]
+
+    assert len(changed) == (0 if site.site_type in WITHOUT_INTRO else 1)
+    for before, after in changed:
+        assert re.findall(r"<[^>]+>", before.html) == re.findall(r"<[^>]+>", after.html)
+        texts = [re.split(r"<[^>]+>", block.html) for block in (before, after)]
+        # 큰 제목과 한 줄 소개. 그 아래의 버튼은 그대로다.
+        assert sum(old != new for old, new in zip(*texts, strict=True)) == 2
 
 
 @each_site

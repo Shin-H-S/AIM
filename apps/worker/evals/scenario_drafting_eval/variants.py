@@ -51,8 +51,16 @@ def harmless(site: FakeSite) -> tuple[Variant, ...]:
             site, pages=tuple(replace(page, blocks=page.blocks[::-1]) for page in site.pages)
         ),
         "added-banner": replace(site, header=(BANNER, *site.header)),
+        # 첫 화면의 소개 문구만 새로 썼다. 홍보 문구에 기댄 시나리오는 여기서 거짓 경보를 낸다.
+        "reworded-intro": _with_blocks(
+            site, lambda block: replace(block, html=block.reworded or block.html)
+        ),
     }
-    return tuple(Variant(name, "harmless", changed) for name, changed in changes.items())
+    return tuple(
+        Variant(name, "harmless", changed)
+        for name, changed in changes.items()
+        if changed != site  # 소개 문구가 없는 사이트도 있다
+    )
 
 
 def variants_digest(site: FakeSite) -> str:

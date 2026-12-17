@@ -270,7 +270,7 @@ def test_a_repeated_draft_is_not_sent_back() -> None:
 
 def test_what_no_draft_checked_is_asked_about_once() -> None:
     home = Screen("/", (heading("모니터링", "#hero"), link("요금제", "/pricing")), text="모니터링")
-    pricing = Screen("/pricing", (heading("요금제", "#plans"),), text="9,900원")
+    pricing = Screen("/pricing", (heading("요금제", 'text="요금제"'),), text="9,900원")
     hero = propose("첫 화면", ("navigate", "/"), ("assert_element_exists", "1-1"))
     plans = propose("요금", ("navigate", "/pricing"), ("assert_element_exists", "2-1"))
     model = FakeDraftModel(reply(hero), reply(plans))
@@ -281,7 +281,7 @@ def test_what_no_draft_checked_is_asked_about_once() -> None:
         "failed": [],
         "left": [
             {"path": "/", "not_checked": {"1-2": "요금제"}},
-            {"path": "/pricing", "not_checked": {"2-1": "요금제"}},
+            {"path": "/pricing", "not_checked_by_text": {"2-1": "요금제"}},
         ],
         "proposals_left": 4,
     }

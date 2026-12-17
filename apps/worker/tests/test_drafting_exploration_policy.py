@@ -167,7 +167,8 @@ def test_the_model_gets_all_the_time_that_is_left() -> None:
 
 @pytest.mark.parametrize("prompt", [FIXED_SYSTEM_PROMPT, EXPLORATION_SYSTEM_PROMPT])
 def test_marks_that_mean_nothing_by_themselves_are_explained(prompt: str) -> None:
-    marks = {"guard_affected", "by_text", "is_open", "after_click", "left", "not_checked"}
+    marks = {"guard_affected", "by_text", "is_open", "after_click"}
+    marks |= {"left", "not_checked", "not_checked_by_text"}
 
     assert marks - set(re.findall("[a-z_]+", prompt)) == set()
 

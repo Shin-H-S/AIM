@@ -50,9 +50,13 @@ def what_is_left(
                 not_checked.append(element)
         # 링크는 많고 대개 덜 중요하다. 잘려도 제목과 버튼이 남게 한다.
         not_checked.sort(key=lambda element: element.kind == "link")
-        named = {"not_checked": _names(not_checked), "not_pressed": _names(not_pressed)}
-        if any(named.values()):
-            left.append(way_to(page) | {name: items for name, items in named.items() if items})
+        found = {
+            "not_checked": [element for element in not_checked if not element.is_found_by_text],
+            "not_checked_by_text": [element for element in not_checked if element.is_found_by_text],
+            "not_pressed": not_pressed,
+        }
+        if any(found.values()):
+            left.append(way_to(page) | {name: _names(some) for name, some in found.items() if some})
     return left
 
 

@@ -94,6 +94,19 @@ def test_a_menu_that_was_only_looked_at_is_still_offered() -> None:
     assert left(HOME, passed=[draft]) == [{"path": "/", "not_pressed": {"1-3": "메뉴"}}]
 
 
+def test_what_can_only_be_found_by_its_text_is_listed_apart() -> None:
+    """소개 문구를 피하는 모델이, 글을 새로 써도 찾을 수 있는 제목까지 피하지 않게 한다."""
+    home = screen(1, "/", heading("모니터링", "#hero"), heading("하는 일", 'text="하는 일"'))
+
+    assert left(home) == [
+        {
+            "path": "/",
+            "not_checked": {"1-1": "모니터링"},
+            "not_checked_by_text": {"1-2": "하는 일"},
+        }
+    ]
+
+
 def test_what_repeats_on_every_page_is_told_once() -> None:
     logo, support = link("에임", "/"), link("고객센터", "/support")
     home = screen(1, "/", logo, support, heading("홈", "#title"))

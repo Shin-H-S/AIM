@@ -1,14 +1,32 @@
 """가짜 사이트 위에서 세션 전체를 실제 브라우저로 돌린다. 정책은 대본이고 LLM은 없다."""
 
 from collections.abc import Callable
+from typing import Any
 
 import pytest
 from aim_worker.browser_egress import BrowserEgressProxy
 from aim_worker.playwright_runner import launch_browser
-from aim_worker.scenario_drafting.session import EndReason, SessionResult, draft_scenarios
+from aim_worker.scenario_drafting.draft_rules import DraftList
+from aim_worker.scenario_drafting.llm_client import DraftReply
+from aim_worker.scenario_drafting.policies import FixedPolicy
+from aim_worker.scenario_drafting.session import (
+    EndReason,
+    Policy,
+    SessionResult,
+    draft_scenarios,
+)
 from aim_worker.scenario_drafting.toolbox import SessionLimits, ToolCall, ToolResult
 from drafting_browser import small_site
-from drafting_fakes import Line, ScriptedPolicy, click, finish, open_page, propose, ref_of
+from drafting_fakes import (
+    Line,
+    ScriptedPolicy,
+    click,
+    finish,
+    llm_call,
+    open_page,
+    propose,
+    ref_of,
+)
 from playwright.sync_api import Browser, Playwright
 from scenario_drafting_eval.fake_site import Block, FakeSite, ReceivedRequest, SitePage
 from scenario_drafting_eval.site_server import SiteServer
@@ -17,18 +35,24 @@ from scenario_drafting_eval.site_types import build_site
 pytestmark = pytest.mark.browser
 
 
-def run_session(
-    site: FakeSite, *script: Line, service_url: str | None = None
+def run_policy(
+    site: FakeSite, policy: Policy, *, service_url: str | None = None
 ) -> tuple[SessionResult, list[ReceivedRequest]]:
     with SiteServer(site) as server:
         result = draft_scenarios(
             service_url=service_url or site.service_url,
-            policy=ScriptedPolicy(*script),
+            policy=policy,
             limits=SessionLimits(),
             resolver=server.resolve,
             connect=server.connect,
         )
     return result, server.requests
+
+
+def run_session(
+    site: FakeSite, *script: Line, service_url: str | None = None
+) -> tuple[SessionResult, list[ReceivedRequest]]:
+    return run_policy(site, ScriptedPolicy(*script), service_url=service_url)
 
 
 def press(*texts: str) -> Callable[[ToolResult], ToolCall]:
@@ -127,3 +151,43 @@ def test_a_browser_that_fails_to_close_does_not_lose_the_result(
 
     assert result.end_reason == EndReason.FINISHED
     assert len(result.proposals) == 1
+
+
+# 부트스트랩은 탭과 메뉴를 쪽 안에 머무는 링크("#…")로 만든다.
+MADE_OF_LINKS = """<a id="products" href="#" role="button" aria-expanded="false">제품</a>
+<ul hidden><li><a href="/alerts">알림</a></li></ul>
+<a href="#intro" role="tab" aria-selected="true">소개</a>
+<a href="#price" role="tab" aria-selected="false">요금</a>
+<section id="intro"><h2>한눈에 보기</h2></section>
+<section id="price" hidden><h2>요금표</h2></section>"""
+OPEN_THEM = """for (const link of document.querySelectorAll('a[href^="#"]')) link.onclick = () => {
+  if (link.id === "products") document.querySelector("ul").hidden = false;
+  else for (const section of document.querySelectorAll("section"))
+    section.hidden = `#${section.id}` !== link.getAttribute("href");
+};"""
+
+
+class ModelWithoutDrafts:
+    def write_drafts(self, **question: object) -> DraftReply:
+        return DraftReply(content=[], drafts=DraftList(drafts=[]), call=llm_call())
+
+
+def test_the_fixed_procedure_opens_tabs_and_menus_made_of_links() -> None:
+    site = small_site(
+        SitePage("/", "첫 화면", (Block(MADE_OF_LINKS),)),
+        SitePage("/alerts", "알림", (Block("<h1>알림 목록</h1>"),)),
+        page_script=OPEN_THEM,
+    )
+    policy = FixedPolicy(ModelWithoutDrafts(), model_name="claude-test", home_path="/")
+    result, _ = run_policy(site, policy)
+
+    contents: list[Any] = [entry.result.content for entry in result.trace]
+    screens = [content["page"] for content in contents if "page" in content]
+    # 메뉴를 눌러야 나오는 쪽까지 연다. 눌러서 나온 화면에는 무엇을 눌렀는지 적는다.
+    assert [(screen["path"], screen.get("after_click", {}).get("text")) for screen in screens] == [
+        ("/", None),
+        ("/", "제품"),
+        ("/", None),
+        ("/", "요금"),
+        ("/alerts", None),
+    ]

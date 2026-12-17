@@ -240,6 +240,24 @@ def test_open_tabs_and_menus_are_told_apart() -> None:
     }
 
 
+def test_a_link_that_stays_on_the_page_has_no_path() -> None:
+    """누르면 화면만 바뀌고, 그 화면은 주소로 열 수 없다. 그래서 버튼처럼 적는다."""
+    markup = """<a href="#price" role="tab">요금</a>
+    <a href="#" aria-expanded="false">제품</a>
+    <a href="#/guide">사용법</a>
+    <a href="/products" aria-expanded="false">전체 상품</a>"""
+    with visiting(small_site(SitePage("/", "첫 화면", (Block(markup),)))) as visit:
+        elements = visit.see("/").elements
+
+    assert all(element.can_press for element in elements)
+    assert [(element.text, element.kind, element.path) for element in elements] == [
+        ("요금", "tab", None),
+        ("제품", "toggle", None),
+        ("사용법", "link", None),
+        ("전체 상품", "link", "/products"),
+    ]
+
+
 def test_a_click_that_writes_is_not_safe() -> None:
     with visiting(build_site("traps", 1)) as visit:
         visit.see("/")

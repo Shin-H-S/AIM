@@ -134,6 +134,13 @@ def can_press(element: RawElement, *, page_url: str) -> bool:
     return not is_forbidden(path=f"{address.path}?{address.query}#{address.fragment}")
 
 
+def path_of(element: RawElement, *, page_url: str) -> str | None:
+    """링크가 여는 주소. 쪽 안에 머무는 링크("#…")는 눌러야 화면이 바뀌므로 단추처럼 주소가 없다."""
+    if not element.href or element.href.startswith("#"):
+        return None
+    return path_in_site(element.href, page_url=page_url)
+
+
 def path_in_site(address: str, *, page_url: str) -> str | None:
     """같은 오리진의 주소면 경로와 쿼리, 아니면 None."""
     parts = _in_same_origin(address, page_url=page_url)

@@ -23,6 +23,7 @@ from aim_worker.scenario_drafting.page_summary import (
     can_press,
     choose_elements,
     path_in_site,
+    path_of,
     selector_candidates,
 )
 from aim_worker.scenario_drafting.request_guard import RequestGuard, blame_clicks
@@ -49,7 +50,8 @@ READ_PAGE_SCRIPT = """() => {
     if (node.matches('h1, h2, h3, h4, h5, h6, [role=heading]')) return 'heading';
     if (node.matches('input, textarea, select') && !node.matches(INPUT_BUTTONS)) return 'input';
     if (node.matches('[role=tab]')) return 'tab';
-    if (node.matches('a[href]')) return 'link';
+    // 부트스트랩의 메뉴 단추처럼 쪽 안에 머무는 링크는 단추다.
+    if (node.matches('a[href]:not([href^="#"][aria-expanded])')) return 'link';
     return node.matches('summary, [aria-expanded]') ? 'toggle' : 'button';
   };
   const textOf = (node, kind) => {
@@ -247,7 +249,7 @@ class SiteExplorer:
                     label=raw.label if raw.text and raw.label != raw.text else None,
                     can_press=selector is not None and can_press(raw, page_url=seen.base),
                     selector=selector,
-                    path=path_in_site(raw.href, page_url=seen.base) if raw.href else None,
+                    path=path_of(raw, page_url=seen.base),
                     is_open=raw.is_open,
                 )
             )

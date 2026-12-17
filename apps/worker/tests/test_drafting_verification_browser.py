@@ -5,7 +5,12 @@ from urllib.parse import urlsplit
 
 import pytest
 from aim_api.schemas.scenario import TestScenarioCreate, TestStepCreate
-from aim_worker.scenario_drafting.verification import DraftVerifier, FailedStep, Verification
+from aim_worker.scenario_drafting.verification import (
+    NEEDLESS_CLICK,
+    DraftVerifier,
+    FailedStep,
+    Verification,
+)
 from drafting_browser import RunningSite, running_site, small_site
 from scenario_drafting_eval.fake_site import Block, FakeSite, SitePage
 from scenario_drafting_eval.site_types import (
@@ -175,3 +180,52 @@ def test_running_out_of_time(steps_in_time: int) -> None:
         )
 
     assert verification == Verification(passed=False, ran_out_of_time=True)
+
+
+# 요금 안내는 처음부터 문서에 있고 가려져 있을 뿐이다. 탭과 모달을 흔히 이렇게 만든다.
+TABS = """<h1>상품 안내</h1>
+<button id="intro-tab" type="button" role="tab" aria-controls="intro">소개</button>
+<button id="price-tab" type="button" role="tab" aria-controls="price">요금</button>
+<section id="intro"><h2>한눈에 보기</h2></section>
+<section id="price" hidden><h2 id="price-title">요금표</h2><p>프로 29,000원</p>
+<button id="back" type="button" aria-controls="intro">돌아가기</button>
+<a href="/sample">견본 보기</a></section><div id="notice"></div>"""
+SWITCH_TABS = """for (const button of document.querySelectorAll("[aria-controls]"))
+  button.onclick = () => {
+    for (const panel of document.querySelectorAll("section"))
+      panel.hidden = panel.id !== button.getAttribute("aria-controls");
+    document.getElementById("notice").innerHTML = '<p id="switched">탭을 바꿨습니다</p>';
+  };"""
+# 요금 탭을 누른 뒤의 스텝들. 앞의 다섯만 탭이 고장 나면 실패한다.
+AFTER_THE_TAB = {
+    "text that shows": (reads("프로 29,000원"),),
+    "element that is created": (has("#switched"),),
+    "link that could not be pressed": (press('a[href="/sample"]'), lands_on("/sample")),
+    "way back that could not be pressed": (press("#back"), reads("한눈에 보기")),
+    "one check of two": (has("#price-title"), reads("프로 29,000원")),
+    "element that was hidden": (has("#price-title"),),
+    "text that was there": (reads("요금"),),
+    "address that stays": (lands_on("small.example"),),
+    "content that comes by itself": (has("#news"),),
+    "button that was there": (press("#intro-tab"),),
+    "page that is opened again": (visit("http://small.example/"), reads("상품 안내")),
+    "nothing": (),
+}
+
+
+def test_a_click_must_matter_to_a_later_check() -> None:
+    """눌러도 아무 일이 없는 고장에서도 통과하는 초안은 그 고장을 알리지 못한다."""
+    site = small_site(
+        SitePage("/", "첫 화면", (Block(TABS), Block('<p id="news">새 소식</p>', late_ms=1_000))),
+        SitePage("/sample", "견본", (Block("<h1>견본</h1>"),)),
+        page_script=SWITCH_TABS,
+    )
+    with running_site(site) as running:
+        verified = {
+            name: verify(running, draft(site, "/", press("#price-tab"), *steps))
+            for name, steps in AFTER_THE_TAB.items()
+        }
+
+    matters = list(AFTER_THE_TAB)[:5]
+    needless = Verification(passed=False, failed_step=FailedStep(2, "click", NEEDLESS_CLICK))
+    assert verified == {name: PASSED if name in matters else needless for name in AFTER_THE_TAB}

@@ -193,72 +193,25 @@ def test_elements_found_unsafe_cannot_be_pressed_again() -> None:
     assert sightings.unsafe == {'a[href="/pricing"]'}
 
 
-def seen_with_tabs() -> Sightings:
-    """탭을 누르면 주소는 그대로이고 안내가 바뀐다. 안내의 제목은 같은 자리에서 글만 바뀐다."""
-
-    def tabs(observation: int) -> list[PageElement]:
-        names = {"#intro-tab": "소개", "#usage-tab": "사용법"}
-        return [
-            element(f"{observation}-{number}", "tab", name, can_press=True, selector=selector)
-            for number, (selector, name) in enumerate(names.items(), start=1)
-        ]
-
+def test_a_pressed_element_may_be_named_as_seen_after_the_click() -> None:
+    """메뉴는 눌러서 연 뒤에도 화면에 있다. 모델은 어느 화면의 참조 번호든 쓸 수 있다."""
+    menu = {"can_press": True, "selector": "#menu"}
     sightings = Sightings()
-    intro = element("1-3", "heading", "주소를 넣으세요", selector="#panel-title")
-    sightings.add(page(1, "/guide/start", "소개 사용법\n주소를 넣으세요", *tabs(1), intro))
-    usage = element("2-3", "heading", "결과를 읽으세요", selector="#panel-title")
-    sample = link("2-4", "견본 보기", "/sample")
+    sightings.add(page(1, "/", "메뉴", element("1-1", "toggle", "메뉴", **menu)))
     sightings.add(
-        page(2, "/guide/start", "소개 사용법\n결과를 읽으세요 견본 보기", *tabs(2), usage, sample)
-    )
-    return sightings
-
-
-OPEN_GUIDE = ("navigate", "/guide/start")
-PRESS_USAGE = ("click", "1-2")
-
-
-@pytest.mark.parametrize(
-    "steps",
-    [
-        (("assert_element_exists", "2-4"),),
-        (("assert_text_exists", "결과를 읽으세요"),),
-        (("assert_element_exists", "2-2"), ("wait", "100"), ("assert_element_exists", "2-4")),
-        (("click", "2-4"), ("assert_url", "/sample")),
-    ],
-)
-def test_a_click_needs_one_check_that_fails_without_it(steps: tuple[Step, ...]) -> None:
-    assert build(OPEN_GUIDE, PRESS_USAGE, *steps, sightings=seen_with_tabs(), guard_affected=())
-
-
-@pytest.mark.parametrize(
-    "steps",
-    [
-        (("assert_element_exists", "1-3"),),
-        (("assert_element_exists", "2-2"),),
-        # 글은 바뀌었지만 같은 셀렉터라, 눌러도 아무 일이 없는 고장에서도 통과한다.
-        (("assert_element_exists", "2-3"),),
-        (("assert_text_exists", "사용법"),),
-        (("assert_url", "/guide"),),
-        (("take_screenshot", ""),),
-        (OPEN_GUIDE, ("assert_element_exists", "2-4")),
-        (("click", "2-4"),),
-    ],
-)
-def test_checking_what_was_there_before_a_click_is_refused(steps: tuple[Step, ...]) -> None:
-    shown_first = ("assert_element_exists", "1-3")
-
-    problems = problems_of(
-        OPEN_GUIDE,
-        shown_first,
-        PRESS_USAGE,
-        *steps,
-        sightings=seen_with_tabs(),
-        guard_affected=(),
+        page(
+            2,
+            "/",
+            "메뉴 요금",
+            element("2-1", "toggle", "메뉴", is_open=True, **menu),
+            link("2-2", "요금", "/pricing"),
+        )
     )
 
-    assert [problem.kind for problem in problems] == [OTHER]
-    assert "click" in problems[0].reason
+    for ref in ("1-1", "2-1"):
+        steps = (OPEN, ("click", ref), ("assert_element_exists", "2-2"))
+        opened = build(*steps, sightings=sightings, guard_affected=())
+        assert stored(opened)[1] == ("click", "#menu", None)
 
 
 def test_opening_an_address_and_checking_it_again_is_no_check() -> None:
@@ -266,6 +219,9 @@ def test_opening_an_address_and_checking_it_again_is_no_check() -> None:
 
     assert [problem.kind for problem in problems_of(opened, address)] == [OTHER]
     assert build(opened, address, ("assert_element_exists", "1-2"))
+    assert problems_of(("navigate", "/pricing?plan=pro"), address)
+    # 로그인하지 않은 사람을 다른 쪽으로 보내는지는 알 만한 것이다.
+    assert build(opened, ("assert_url", "/login"))
 
 
 def test_the_guard_rule_depends_on_what_the_caller_says() -> None:

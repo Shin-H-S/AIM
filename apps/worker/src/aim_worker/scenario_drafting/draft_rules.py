@@ -1,7 +1,6 @@
 """초안의 형식과 규칙. 이 세션에서 본 것에만 기댄 초안을 저장할 수 있는 시나리오로 바꾼다."""
 
 from collections.abc import Collection
-from itertools import takewhile
 from typing import Literal, cast
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
@@ -84,9 +83,6 @@ class Sightings:
     def observation_of(self, ref: str) -> int:
         return self._elements[ref][0]
 
-    def page_of(self, ref: str) -> PageSummary:
-        return self._pages[self.observation_of(ref)]
-
     def selector_of(self, ref: str) -> str:
         # 참조 번호는 셀렉터가 있는 요소에만 붙는다.
         return cast(str, self._elements[ref][1].selector)
@@ -161,8 +157,7 @@ def build_scenario(
             problems.append(Refusal(built.kind, f"{number}번 스텝({step.action}): {built.reason}"))
         else:
             steps.append(built)
-    # 참조 번호가 모두 맞아야 누르기 전의 화면을 안다.
-    if problems := problems or _problems_of_clicks(draft, sightings):
+    if problems:
         raise DraftRejectedError(problems)
     return TestScenarioCreate(
         name=draft.name.strip(),
@@ -182,41 +177,24 @@ def _problems_of_shape(draft: ScenarioDraft) -> list[Refusal]:
     actions = {step.action for step in draft.steps}
     if ASSERTIONS.isdisjoint(actions):
         problems.append(mistake("assert_로 시작하는 확인 스텝이 하나 이상 있어야 합니다."))
-    if actions & ASSERTIONS == {"assert_url"} and "click" not in actions:
+    if not ASSERTIONS.isdisjoint(actions) and _only_repeats_what_it_opened(draft):
         problems.append(
             mistake("연 주소를 다시 확인할 뿐입니다. 그 화면의 요소나 글을 확인하세요.")
         )
     return problems
 
 
-def _problems_of_clicks(draft: ScenarioDraft, sightings: Sightings) -> list[Refusal]:
-    """누르기 전에도 맞던 것만 확인하면, 눌러도 아무 일이 없는 고장에서도 통과한다."""
-    problems = []
-    for number, step in enumerate(draft.steps, start=1):
-        if step.action != "click":
-            continue
-        before = sightings.page_of(step.value.strip())
-        followers = takewhile(lambda later: later.action != "navigate", draft.steps[number:])
-        if all(_would_pass_on(before, later, sightings) for later in followers):
-            reason = (
-                "뒤의 스텝이 모두 누르기 전 화면에서도 통과합니다. 눌러야 나타나는 것을 확인하세요."
-            )
-            problems.append(mistake(f"{number}번 스텝(click): {reason}"))
-    return problems
-
-
-def _would_pass_on(page: PageSummary, step: DraftStep, sightings: Sightings) -> bool:
-    value = step.value.strip()
-    match step.action:
-        case "click" | "assert_element_exists":
-            selector = sightings.selector_of(value)
-            return any(element.selector == selector for element in page.elements)
-        case "assert_text_exists":
-            return value in page.body_text
-        case "assert_url":
-            return value in page.path
-        case _:
-            return True
+def _only_repeats_what_it_opened(draft: ScenarioDraft) -> bool:
+    opened = ""
+    for step in draft.steps:
+        value = step.value.strip()
+        if step.action == "navigate":
+            opened = value
+        elif step.action == "click" or (
+            step.action in ASSERTIONS and not (step.action == "assert_url" and value in opened)
+        ):
+            return False
+    return True
 
 
 class _StepBuilder:

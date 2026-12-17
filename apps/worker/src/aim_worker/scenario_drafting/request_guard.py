@@ -48,11 +48,9 @@ PAGE_FUNCTION = """(BEACON, READ_ONLY_METHODS) => {
   }, true);
   addEventListener("pagehide", () => { isLeaving = true; }, true);
 
-  const leaveTrace = (url, mode) => {
-    if (!isLeaving) send(url, {method: BEACON, mode}).catch(() => {});
-  };
+  const leaveTrace = (url, mode) => { send(url, {method: BEACON, mode}).catch(() => {}); };
   // 다른 호스트로 보내는 비콘은 방문자를 세는 것이라 흔적을 남기지 않는다.
-  const sendBeacon = (url) => leaveTrace(url, "same-origin");
+  const sendBeacon = (url) => { if (!isLeaving) leaveTrace(url, "same-origin"); };
   Navigator.prototype.sendBeacon = (url) => {
     sendBeacon(url);
     return true;
@@ -87,11 +85,13 @@ PAGE_FUNCTION = """(BEACON, READ_ONLY_METHODS) => {
       return Promise.reject(error);
     }
     if (READ_ONLY_METHODS.includes(request.method)) return send(request, {keepalive: false});
-    // 쪽을 떠나도 보내 달라는 쓰기(keepalive)와, 다른 곳에 보내 답을 읽을 수 없는 쓰기(no-cors)는
-    // 비콘과 같다. 방문을 세는 도구들이 이렇게 보낸다.
     const isUnreadable = request.mode === "no-cors" && new URL(request.url).origin !== ownOrigin;
     if (!request.keepalive && !isUnreadable) return answerTo(request);
-    sendBeacon(request.url);
+    // 쪽을 떠나도 보내 달라는 쓰기(keepalive)는 비콘과 같다. 방문을 세는 도구들이 이렇게 보낸다.
+    // 다른 곳에 보내 답을 읽을 수 없는 쓰기(no-cors)도 화면에서 빠지는 것은 없지만, 구글 폼에
+    // 저장하는 버튼도 이렇게 보낸다.
+    if (request.keepalive) sendBeacon(request.url);
+    else leaveTrace(request.url);
     return Promise.resolve(new Response(null, {status: 204}));
   };
 }"""

@@ -168,6 +168,15 @@ uv run python -m scenario_drafting_eval.grade --run artifacts/scenario-drafting/
   --baseline artifacts/scenario-drafting/fixed-1
 ```
 
+실제 사이트에서 한 번. **LLM을 부르므로 비용이 들고, 직접 운영하는 사이트에만 씁니다.** 둘러보는
+동안은 읽기 전용이지만, 나온 제안을 3회씩 다시 돌릴 때는 저장된 시나리오와 같이 메서드 제한이
+없습니다. 정답을 모르므로 지표는 내지 않고, 제안과 다시 돌린 결과만 남깁니다.
+
+```bash
+uv run python -m scenario_drafting_eval.run_live --url https://example.com/ --policy fixed \
+  --model claude-haiku-5-5 --max-cost-usd 0.05 --out artifacts/scenario-drafting/live/example.json
+```
+
 ## 알려진 한계
 
 둘러보기:

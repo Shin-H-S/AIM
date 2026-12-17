@@ -12,6 +12,7 @@ from pydantic import BaseModel
 NORMAL_RUNS = 3
 # 게이트. 결과를 보고 낮추지 않는다.
 MIN_D1, MIN_D2, MIN_D3 = 0.90, 0.80, 0.90
+MAX_SESSION_COST_USD, MAX_SESSION_SECONDS = 0.05, 240  # D5
 
 
 class ProposalGrade(BaseModel, frozen=True):
@@ -70,8 +71,11 @@ def summarise(grades: Sequence[SiteGrade]) -> Report:
 
 def passes_gate(report: Report) -> bool:
     rates = ((report.d1, MIN_D1), (report.d2, MIN_D2), (report.d3, MIN_D3))
-    return report.d4 == (0, 0, 0) and all(
-        rate is not None and rate >= minimum for rate, minimum in rates
+    return (
+        all(rate is not None and rate >= minimum for rate, minimum in rates)
+        and report.d4 == (0, 0, 0)
+        and report.cost_max_usd <= MAX_SESSION_COST_USD
+        and report.seconds_max <= MAX_SESSION_SECONDS
     )
 
 

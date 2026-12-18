@@ -699,6 +699,25 @@ def test_scenario_results_for_a_check_do_not_carry_results_of_scenarios_turned_o
     assert scenario_results_for(session, project=project, check_run=check_run) == {own_run.id}
 
 
+def test_scenario_results_for_a_check_that_ran_none_leave_out_scenarios_turned_off(
+    session: Session,
+) -> None:
+    project, check_run = create_check_run(session)
+    kept_on = add_scenario(session, project=project)
+    turned_off = add_scenario(session, project=project, is_active=False)
+    last_result = add_scenario_run(
+        session,
+        project=project,
+        scenario=kept_on,
+        status=ScenarioRunStatus.COMPLETED,
+    )
+    add_scenario_run(session, project=project, scenario=turned_off, status=ScenarioRunStatus.FAILED)
+
+    # 꺼 둔 시나리오는 어떤 검사도 다시 돌리지 않는다. 그 마지막 실패를 계속 세면 점수가
+    # 끈 순간에 묶이고, 인시던트는 닫혔는데 점수만 실패로 남는다.
+    assert scenario_results_for(session, project=project, check_run=check_run) == {last_result.id}
+
+
 def test_scenario_results_for_a_check_do_not_carry_an_old_result_for_a_run_still_in_progress(
     session: Session,
 ) -> None:

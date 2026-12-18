@@ -784,12 +784,14 @@ def test_check_without_scenarios_resolves_scenario_incident_after_scenario_is_de
         requested_by_id=user.id,
     )
 
-    result, _ = sync_available_check_run(session, project=project, check_run=check_run)
+    result, score_result = sync_available_check_run(session, project=project, check_run=check_run)
 
     # 꺼 둔 시나리오는 어떤 검사도 다시 돌리지 않는다. 그 실패를 붙들고 있으면
-    # 인시던트가 영영 닫히지 않는다.
+    # 인시던트가 영영 닫히지 않는다. 점수도 같은 결과를 읽는다 — 복구 알림이 나간 검사가
+    # 여전히 시나리오 실패로 채점되면 안 된다.
     assert len(result.resolved_incidents) == 1
     assert session.scalars(select(Incident)).one().status == IncidentStatus.RESOLVED.value
+    assert score_result.deployment_risk == "STABLE"
 
 
 def test_check_without_scenarios_resolves_scenario_incident_after_scenario_is_deleted(

@@ -718,27 +718,18 @@ def list_latest_terminal_scenario_runs(
 ) -> list[ScenarioRun]:
     """이 검사의 점수가 읽는 시나리오 결과.
 
-    검사가 시나리오를 돌렸으면 그 결과를 쓴다. 그 검사가 돌리지 않은 켜진 시나리오는 마지막
-    결과를 이어 쓴다 — 정기 검사는 일부 시나리오만 돌릴 수 있는데, 빠진 시나리오의 실패가
-    다른 시나리오의 통과에 가려지면 안 된다. 시나리오를 하나도 돌리지 않은 검사는 시나리오마다
-    마지막 결과를 쓴다.
+    검사가 돌린 시나리오는 그 검사의 결과를 쓴다. 돌리지 않은 켜진 시나리오는 마지막 결과를
+    이어 쓴다 — 정기 검사는 시나리오를 하나도 돌리지 않거나 일부만 돌리는데, 그 검사가
+    확인하지 않은 실패가 사라지면 안 된다.
+
+    꺼 둔 시나리오는 이어 쓰지 않는다. 어떤 검사도 그 시나리오를 다시 돌리지 않으므로, 세기
+    시작하면 끈 순간의 결과가 점수에 계속 남는다.
     """
     terminal_statuses = {
         ScenarioRunStatus.COMPLETED.value,
         ScenarioRunStatus.FAILED.value,
     }
-    latest_terminal_runs = (
-        select(ScenarioRun)
-        .where(
-            ScenarioRun.project_id == project_id,
-            ScenarioRun.status.in_(terminal_statuses),
-        )
-        .order_by(
-            ScenarioRun.scenario_id.asc(),
-            ScenarioRun.created_at.desc(),
-            ScenarioRun.id.desc(),
-        )
-    )
+    linked_scenario_runs: list[ScenarioRun] = []
     if check_run_id is not None:
         linked_scenario_runs = list(
             session.scalars(
@@ -747,30 +738,36 @@ def list_latest_terminal_scenario_runs(
                 .order_by(ScenarioRun.created_at.asc(), ScenarioRun.id.asc())
             )
         )
-        if linked_scenario_runs:
-            # 아직 도는 실행도 '이 검사가 돌린 시나리오'다. 끝나면 그 결과로 다시 채점한다.
-            ran_scenario_ids = {scenario_run.scenario_id for scenario_run in linked_scenario_runs}
-            carried_over_runs = first_run_per_scenario(
-                session.scalars(
-                    latest_terminal_runs.join(
-                        TestScenario,
-                        TestScenario.id == ScenarioRun.scenario_id,
-                    ).where(
-                        TestScenario.is_active.is_(True),
-                        ScenarioRun.scenario_id.not_in(ran_scenario_ids),
-                    )
-                )
-            )
-            return [
-                *(
-                    scenario_run
-                    for scenario_run in linked_scenario_runs
-                    if scenario_run.status in terminal_statuses
-                ),
-                *carried_over_runs,
-            ]
 
-    return first_run_per_scenario(session.scalars(latest_terminal_runs))
+    last_results_of_active_scenarios = (
+        select(ScenarioRun)
+        .join(TestScenario, TestScenario.id == ScenarioRun.scenario_id)
+        .where(
+            ScenarioRun.project_id == project_id,
+            ScenarioRun.status.in_(terminal_statuses),
+            TestScenario.is_active.is_(True),
+        )
+        .order_by(
+            ScenarioRun.scenario_id.asc(),
+            ScenarioRun.created_at.desc(),
+            ScenarioRun.id.desc(),
+        )
+    )
+    # 아직 도는 실행도 '이 검사가 돌린 시나리오'다. 끝나면 그 결과로 다시 채점한다.
+    ran_scenario_ids = {scenario_run.scenario_id for scenario_run in linked_scenario_runs}
+    if ran_scenario_ids:
+        last_results_of_active_scenarios = last_results_of_active_scenarios.where(
+            ScenarioRun.scenario_id.not_in(ran_scenario_ids)
+        )
+
+    return [
+        *(
+            scenario_run
+            for scenario_run in linked_scenario_runs
+            if scenario_run.status in terminal_statuses
+        ),
+        *first_run_per_scenario(session.scalars(last_results_of_active_scenarios)),
+    ]
 
 
 def first_run_per_scenario(scenario_runs: Iterable[ScenarioRun]) -> list[ScenarioRun]:

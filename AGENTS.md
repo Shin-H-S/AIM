@@ -174,6 +174,8 @@ For each scenario run, collect:
 * Failure screenshot
 * Execution duration
 
+Scenarios run with deploy and manual checks. A scheduled check runs them only when the project opts in (off by default), and then only the scenarios whose navigate steps all stay on the verified service URL host. A check that did not run a scenario keeps that scenario's last result — in the score, and when deciding whether a scenario-failure incident has recovered. See [docs/decisions/0006-scenarios-in-scheduled-checks.md](docs/decisions/0006-scenarios-in-scheduled-checks.md).
+
 #### Check-run management
 
 Supported states:

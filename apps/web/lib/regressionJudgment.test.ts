@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { RegressionJudgmentCategory, ScoreBreakdown, ScoreBreakdownReason } from "./api";
+import type {
+  RegressionConfirmation,
+  RegressionJudgmentCategory,
+  ScoreBreakdown,
+  ScoreBreakdownReason
+} from "./api";
 import {
   buildFactDeltaText,
   buildUsualRangeRow,
@@ -214,6 +219,145 @@ describe("buildUsualRangeRow", () => {
     ]
   ])("hides the row instead of crashing when %s", (_label, regression) => {
     expect(buildUsualRangeRow(breakdownWith(regression))).toEqual({ kind: "hidden" });
+  });
+});
+
+describe("buildUsualRangeRow with a re-measurement confirmation", () => {
+  const suspected = judged("web_performance", {
+    status: "regressed",
+    current: 87,
+    baseline: 93,
+    delta: -6,
+    tolerance: 4.88
+  });
+
+  const cancelled = judged("web_performance", {
+    status: "within_usual_range",
+    current: 87,
+    baseline: 93,
+    delta: -6,
+    tolerance: 4.88,
+    confirmation: { outcome: "not_confirmed", remeasured: [92, 89] }
+  });
+
+  function chipText(category: RegressionJudgmentCategory): string | false {
+    const row = buildUsualRangeRow(judgedBreakdown([category]));
+    return row.kind === "judged" && row.chips[0].text;
+  }
+
+  it.each<[string, RegressionConfirmation, string]>([
+    ["confirmed by one re-measurement", { outcome: "confirmed", remeasured: [86] }, " · 재측정 86"],
+    [
+      "confirmed by two re-measurements",
+      { outcome: "confirmed", remeasured: [92, 88] },
+      " · 재측정 92, 88"
+    ],
+    ["not re-measured at all", { outcome: "unavailable", remeasured: [] }, " · 재측정 못 함"],
+    [
+      "re-measured once but not confirmed",
+      { outcome: "unavailable", remeasured: [92] },
+      " · 재측정 92 (확인 못 함)"
+    ],
+    // 아래는 규칙이 낼 수 없는 조합이다 — 서버의 판독기처럼 재측정 결과만 없는 것으로 본다.
+    ["confirmed without scores", { outcome: "confirmed", remeasured: [] }, ""],
+    [
+      "confirmed by more re-measurements than the rule takes",
+      { outcome: "confirmed", remeasured: [86, 85, 84] },
+      ""
+    ],
+    ["the outcome says the suspicion was cancelled", { outcome: "not_confirmed", remeasured: [92] }, ""]
+  ])("adds the re-measurement to a regressed chip when %s", (_label, confirmation, suffix) => {
+    expect(chipText({ ...suspected, confirmation })).toBe(
+      `웹 성능 -6 회귀 · 평소 93, 허용 ±4.8${suffix}`
+    );
+  });
+
+  it("adds nothing to an improved chip — only a suspected regression is measured again", () => {
+    const improved = judged("web_performance", {
+      status: "improved",
+      current: 99,
+      baseline: 93,
+      delta: 6,
+      tolerance: 4.88,
+      confirmation: { outcome: "confirmed", remeasured: [86] }
+    });
+
+    expect(chipText(improved)).toBe("웹 성능 +6 개선 · 평소 93, 허용 ±4.8");
+  });
+
+  it("leaves a regressed chip without a confirmation unchanged", () => {
+    expect(chipText(suspected)).toBe("웹 성능 -6 회귀 · 평소 93, 허용 ±4.8");
+  });
+
+  it("notes a cancelled suspicion when everything is within the usual range", () => {
+    expect(buildUsualRangeRow(judgedBreakdown(allJudged(cancelled)))).toEqual({
+      kind: "judged",
+      chips: [],
+      rest: "5개 항목 모두 평소 범위 · 웹 성능 첫 측정 87 → 재측정 92, 89 (회귀 아님)"
+    });
+  });
+
+  it("notes a cancelled suspicion after the rest when another category stands out", () => {
+    const accessibilityRegressed = judged("accessibility", {
+      status: "regressed",
+      current: 95,
+      baseline: 100,
+      delta: -5
+    });
+
+    expect(
+      buildUsualRangeRow(judgedBreakdown(allJudged(accessibilityRegressed, cancelled)))
+    ).toEqual({
+      kind: "judged",
+      chips: [
+        { key: "accessibility", tone: "regressed", text: "접근성 -5 회귀 · 평소 100, 허용 ±0" }
+      ],
+      rest: "그 외 4개 항목 평소 범위 · 웹 성능 첫 측정 87 → 재측정 92, 89 (회귀 아님)"
+    });
+  });
+
+  it.each<[string, RegressionConfirmation]>([
+    ["confirmed", { outcome: "confirmed", remeasured: [86] }],
+    ["unavailable", { outcome: "unavailable", remeasured: [] }]
+  ])("adds no note when a within-range category claims the regression was %s", (_label, confirmation) => {
+    const row = buildUsualRangeRow(judgedBreakdown(allJudged({ ...cancelled, confirmation })));
+
+    expect(row.kind === "judged" && row.rest).toBe("5개 항목 모두 평소 범위");
+  });
+
+  it("adds no note for a within-range category without a confirmation", () => {
+    const row = buildUsualRangeRow(
+      judgedBreakdown(allJudged({ ...cancelled, confirmation: undefined }))
+    );
+
+    expect(row.kind === "judged" && row.rest).toBe("5개 항목 모두 평소 범위");
+  });
+
+  it.each([
+    ["the outcome is unknown", { outcome: "maybe", remeasured: [92] }],
+    ["remeasured is not an array", { outcome: "not_confirmed", remeasured: "92" }],
+    ["a score is not an integer", { outcome: "not_confirmed", remeasured: [92.5] }],
+    ["a score is not a number", { outcome: "not_confirmed", remeasured: [true] }],
+    ["a score is out of range", { outcome: "not_confirmed", remeasured: [101] }],
+    ["there are more scores than the rule takes", { outcome: "not_confirmed", remeasured: [92, 89, 90] }],
+    ["a cancellation has no re-measured score", { outcome: "not_confirmed", remeasured: [] }],
+    ["the confirmation is not an object", "not_confirmed"]
+  ])("ignores a confirmation but still shows the row when %s", (_label, confirmation) => {
+    const malformedCancelled = {
+      ...cancelled,
+      confirmation
+    } as unknown as RegressionJudgmentCategory;
+    const malformedRegressed = {
+      ...suspected,
+      confirmation
+    } as unknown as RegressionJudgmentCategory;
+
+    expect(buildUsualRangeRow(judgedBreakdown(allJudged(malformedCancelled)))).toEqual({
+      kind: "judged",
+      chips: [],
+      rest: "5개 항목 모두 평소 범위"
+    });
+    expect(chipText(malformedRegressed)).toBe("웹 성능 -6 회귀 · 평소 93, 허용 ±4.8");
   });
 });
 

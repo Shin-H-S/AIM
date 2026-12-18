@@ -1058,7 +1058,7 @@ export function DeltaStripCard({
         <div className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-2 border-b border-slate-100 dark:border-slate-800 pb-3">
           <span className={deltaRowLabelClassName}>
             평소 대비
-            <InfoHint text="최근 7회 검사의 중앙값(평소 수준)에서 평소 흔들림(허용 폭)을 벗어난 변화만 회귀·개선으로 판정합니다. 아래 두 줄은 판정이 아닌 단순 차이입니다." />
+            <InfoHint text="최근 7회 검사의 중앙값(평소 수준)에서 평소 흔들림(허용 폭)을 벗어난 변화만 회귀·개선으로 판정합니다. 웹 성능이 평소 범위 아래로 나오면 바로 최대 두 번 더 재서 확인하며, 점수는 첫 측정 값입니다. 아래 두 줄은 판정이 아닌 단순 차이입니다." />
           </span>
           <UsualRangeVerdict row={usualRangeRow} />
         </div>

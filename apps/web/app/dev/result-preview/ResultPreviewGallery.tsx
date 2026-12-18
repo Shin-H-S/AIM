@@ -231,6 +231,53 @@ const regressedScoreResult = judgedScoreResult({
   webPerformanceScore: 84
 });
 
+// 웹 성능이 평소 범위 아래로 나와 다시 잰 검사 — 점수는 첫 측정 값이다.
+const remeasureConfirmedScoreResult = judgedScoreResult({
+  judgments: allWithinUsualRange.map((judgment) =>
+    judgment.key === "web_performance"
+      ? {
+          ...judgment,
+          status: "regressed",
+          current: 84,
+          baseline: 93,
+          delta: -9,
+          tolerance: 6,
+          confirmation: { outcome: "confirmed", remeasured: [86] }
+        }
+      : judgment
+  ),
+  regressionReasons: [
+    {
+      code: "usual_range_regression",
+      category: "web_performance",
+      drop: 9,
+      baseline: 93,
+      tolerance: 6,
+      points: -18
+    }
+  ],
+  regressionStabilityScore: 82,
+  webPerformanceScore: 84
+});
+
+const remeasureCancelledScoreResult = judgedScoreResult({
+  judgments: allWithinUsualRange.map((judgment) =>
+    judgment.key === "web_performance"
+      ? {
+          ...judgment,
+          current: 87,
+          baseline: 93,
+          delta: -6,
+          tolerance: 4.88,
+          confirmation: { outcome: "not_confirmed", remeasured: [92, 89] }
+        }
+      : judgment
+  ),
+  regressionReasons: [{ code: "no_usual_range_regressions", compared: 5 }],
+  regressionStabilityScore: 100,
+  webPerformanceScore: 87
+});
+
 const improvedScoreResult = judgedScoreResult({
   judgments: allWithinUsualRange.map((judgment) =>
     judgment.key === "web_performance"
@@ -316,6 +363,26 @@ const deltaStripExamples: {
       response_time_delta_ms: 12
     }),
     baselineCheckRunId: "demo-baseline-run"
+  },
+  {
+    title: "재측정으로 회귀 확정 — 다시 재도 평소 아래",
+    scoreResult: remeasureConfirmedScoreResult,
+    comparison: previousRunComparison({
+      overall_score_delta: -2,
+      performance_score_delta: -9,
+      web_performance_score_delta: -9
+    }),
+    baselineCheckRunId: null
+  },
+  {
+    title: "재측정으로 취소 — 첫 측정만 낮았다",
+    scoreResult: remeasureCancelledScoreResult,
+    comparison: previousRunComparison({
+      overall_score_delta: -1,
+      performance_score_delta: -6,
+      web_performance_score_delta: -6
+    }),
+    baselineCheckRunId: null
   },
   {
     title: "전부 평소 범위 — 무배포 정기 검사의 흔한 모습",

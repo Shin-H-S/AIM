@@ -7,6 +7,7 @@ from aim_api.models.ai_report import AIReport
 from aim_api.models.check_run import CheckRun, CheckRunStatus
 from aim_api.models.project import Project
 from aim_api.models.scanner_result import RunComparison, ScoreResult
+from aim_api.models.scenario import ConsoleError, ScenarioRun, ScenarioRunStatus, TestScenario
 from aim_api.models.user import User
 from aim_api.schemas.ai_diagnosis import (
     AIDiagnosisDeploymentRisk,
@@ -313,6 +314,146 @@ def test_generate_and_record_keeps_llm_for_scheduled_run_with_issues(session: Se
     assert narrative_generator.calls == 1
     assert ai_report.generator == "claude-test-model"
     assert ai_report.deployment_risk == "RISK"
+
+
+def add_linked_scenario_run(
+    session: Session,
+    *,
+    project: Project,
+    check_run: CheckRun,
+    status: ScenarioRunStatus,
+) -> ScenarioRun:
+    assert project.owner_id is not None
+    scenario = TestScenario(
+        project_id=project.id,
+        name=f"Scenario {uuid4()}",
+        description=None,
+        is_active=True,
+    )
+    session.add(scenario)
+    session.flush()
+    scenario_run = ScenarioRun(
+        project_id=project.id,
+        scenario_id=scenario.id,
+        check_run_id=check_run.id,
+        requested_by_id=project.owner_id,
+        status=status.value,
+        trigger_source="check_run",
+    )
+    session.add(scenario_run)
+    session.commit()
+    session.refresh(scenario_run)
+    return scenario_run
+
+
+def test_generate_and_record_skips_llm_for_clean_scheduled_run_with_a_scenario_still_running(
+    session: Session,
+) -> None:
+    project, check_run = create_project_and_check_run(session)
+    check_run.trigger_source = "scheduled"
+    session.commit()
+    record_score_result(
+        session,
+        check_run=check_run,
+        deployment_risk="STABLE",
+        grade="A",
+        overall_score=99,
+    )
+    scenario_run = add_linked_scenario_run(
+        session,
+        project=project,
+        check_run=check_run,
+        status=ScenarioRunStatus.RUNNING,
+    )
+    narrative_generator = FakeNarrativeGenerator()
+
+    ai_report = ai_reports.generate_and_record_ai_report(
+        session,
+        check_run_id=check_run.id,
+        narrative_generator=narrative_generator,
+    )
+
+    # 시나리오가 끝나면 리포트를 다시 만든다. 그때까지의 리포트는 "아직 도는 중"이라는
+    # 사실만 다르므로 LLM 서술을 살 이유가 없다.
+    assert narrative_generator.calls == 0
+    assert ai_report.generator == "deterministic"
+    top_issues = cast(list[dict[str, object]], ai_report.report_json["top_issues"])
+    assert [issue["id"] for issue in top_issues] == [f"scenario-run-pending-{scenario_run.id}"]
+
+
+def test_generate_and_record_keeps_llm_for_scheduled_run_with_an_issue_beside_a_running_scenario(
+    session: Session,
+) -> None:
+    project, check_run = create_project_and_check_run(session)
+    check_run.trigger_source = "scheduled"
+    session.commit()
+    record_score_result(
+        session,
+        check_run=check_run,
+        deployment_risk="STABLE",
+        grade="A",
+        overall_score=99,
+    )
+    add_linked_scenario_run(
+        session,
+        project=project,
+        check_run=check_run,
+        status=ScenarioRunStatus.RUNNING,
+    )
+    finished_run = add_linked_scenario_run(
+        session,
+        project=project,
+        check_run=check_run,
+        status=ScenarioRunStatus.COMPLETED,
+    )
+    session.add(
+        ConsoleError(
+            scenario_run_id=finished_run.id,
+            level="error",
+            message="Uncaught TypeError: cannot read properties of undefined",
+        )
+    )
+    session.commit()
+    narrative_generator = FakeNarrativeGenerator()
+
+    ai_reports.generate_and_record_ai_report(
+        session,
+        check_run_id=check_run.id,
+        narrative_generator=narrative_generator,
+    )
+
+    # 끝난 시나리오가 남긴 콘솔 오류는 진짜 이슈다. 다른 시나리오가 아직 돈다고 묻히지 않는다.
+    assert narrative_generator.calls == 1
+
+
+def test_generate_and_record_keeps_llm_for_deploy_run_with_a_scenario_still_running(
+    session: Session,
+) -> None:
+    project, check_run = create_project_and_check_run(session)
+    check_run.trigger_source = "deploy"
+    session.commit()
+    record_score_result(
+        session,
+        check_run=check_run,
+        deployment_risk="STABLE",
+        grade="A",
+        overall_score=99,
+    )
+    add_linked_scenario_run(
+        session,
+        project=project,
+        check_run=check_run,
+        status=ScenarioRunStatus.RUNNING,
+    )
+    narrative_generator = FakeNarrativeGenerator()
+
+    ai_reports.generate_and_record_ai_report(
+        session,
+        check_run_id=check_run.id,
+        narrative_generator=narrative_generator,
+    )
+
+    assert narrative_generator.calls == 1
 
 
 def usual_range_breakdown(

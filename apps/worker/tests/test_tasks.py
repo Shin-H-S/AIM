@@ -1543,6 +1543,42 @@ def test_scenario_finishing_during_remeasurement_does_not_change_the_final_score
     assert score_result.regression_stability_score == 100
 
 
+def test_no_database_transaction_stays_open_while_performance_is_measured_again(
+    session: Session,
+    session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    check_run = create_check_run_with_performance_history(session, scores=PERFORMANCE_HISTORY)
+    worker_sessions: list[Session] = []
+
+    def recording_session_factory() -> Session:
+        worker_session = session_factory()
+        worker_sessions.append(worker_session)
+        return worker_session
+
+    scripted = ScriptedLighthouse(87, 92, 89)
+    open_transactions: list[bool] = []
+
+    def lighthouse(service_url: str, *, timeout_seconds: int | None = None) -> LighthouseScanResult:
+        if scripted.calls:
+            open_transactions.append(
+                any(worker_session.in_transaction() for worker_session in worker_sessions)
+            )
+        return scripted(service_url, timeout_seconds=timeout_seconds)
+
+    monkeypatch.setattr(tasks, "SessionLocal", recording_session_factory)
+    monkeypatch.setattr(tasks, "scan_http_availability", available_result)
+    monkeypatch.setattr(tasks, "run_lighthouse_scan", lighthouse)
+
+    tasks.run_check_run.run(str(check_run.id))
+
+    # 다시 재는 수십 초 동안 트랜잭션이 열려 있으면 이력을 읽은 테이블의 잠금이 남는다.
+    # 그 사이에 마이그레이션이 그 테이블을 고치려 하면 기다리게 되고, 뒤따르는 조회까지 막힌다.
+    assert open_transactions == [False, False]
+    session.expire_all()
+    assert remeasured_scores(session, check_run) == [92, 89]
+
+
 def test_retried_task_does_not_keep_remeasurements_of_the_earlier_attempt(
     session: Session,
     monkeypatch: pytest.MonkeyPatch,

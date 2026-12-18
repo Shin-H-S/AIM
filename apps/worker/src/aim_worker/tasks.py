@@ -571,6 +571,10 @@ def remeasure_suspected_performance(
         project_id=project_id,
         check_run_id=check_run_id,
     )[regression_judgment_service.REMEASURED_CATEGORY_KEY]
+    # 이력은 읽기만 했으니 여기서 트랜잭션을 닫는다. 열어 둔 채 다시 재면 수십 초 동안 읽은
+    # 테이블의 잠금이 남아, 그 사이에 그 테이블을 고치는 마이그레이션이 기다리게 되고
+    # 뒤따르는 조회까지 막힌다.
+    session.commit()
     remeasurements: list[dict[str, Any]] = []
     while regression_judgment_service.needs_remeasurement(
         history=history,

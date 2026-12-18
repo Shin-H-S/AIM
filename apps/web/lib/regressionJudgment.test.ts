@@ -216,9 +216,34 @@ describe("buildUsualRangeRow", () => {
     [
       "an entry has a non-finite tolerance",
       { rule: "usual-range-v1", categories: [{ ...webPerformanceRegressed, tolerance: null }] }
+    ],
+    // 점수와 하락폭, 이력 수는 정수로만 저장된다. 서버의 판독기(parse_stored_judgment)도 정수만 받는다.
+    [
+      "an entry has a fractional score",
+      { rule: "usual-range-v1", categories: [{ ...webPerformanceRegressed, current: 84.5 }] }
+    ],
+    [
+      "an entry has a fractional usual level",
+      { rule: "usual-range-v1", categories: [{ ...webPerformanceRegressed, baseline: 93.5 }] }
+    ],
+    [
+      "an entry has a fractional drop",
+      { rule: "usual-range-v1", categories: [{ ...webPerformanceRegressed, delta: -9.5 }] }
+    ],
+    [
+      "an entry has a fractional history count",
+      { rule: "usual-range-v1", categories: [{ ...webPerformanceRegressed, history_count: 9.5 }] }
     ]
   ])("hides the row instead of crashing when %s", (_label, regression) => {
     expect(buildUsualRangeRow(breakdownWith(regression))).toEqual({ kind: "hidden" });
+  });
+
+  it("reads a fractional tolerance — the tolerance is the one value stored with decimals", () => {
+    const row = buildUsualRangeRow(
+      judgedBreakdown(allJudged({ ...webPerformanceRegressed, tolerance: 4.88 }))
+    );
+
+    expect(row.kind).toBe("judged");
   });
 });
 

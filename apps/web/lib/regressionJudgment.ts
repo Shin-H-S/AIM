@@ -145,17 +145,19 @@ function readJudgedCategories(
   return categories;
 }
 
+// 서버의 판독기(parse_stored_judgment)와 같은 기준이다. 점수·평소 수준·하락폭·이력 수는 정수로만
+// 저장되고, 소수로 저장되는 값은 허용폭 하나다.
 function isJudgedCategory(value: unknown): value is RegressionJudgmentCategory {
   return (
     isRecord(value) &&
     typeof value.key === "string" &&
     typeof value.status === "string" &&
     JUDGMENT_STATUSES.has(value.status) &&
-    isFiniteNumber(value.current) &&
-    isFiniteNumber(value.baseline) &&
-    isFiniteNumber(value.delta) &&
+    isInteger(value.current) &&
+    isInteger(value.baseline) &&
+    isInteger(value.delta) &&
     isFiniteNumber(value.tolerance) &&
-    isFiniteNumber(value.history_count)
+    isInteger(value.history_count)
   );
 }
 
@@ -190,7 +192,11 @@ function isConfirmation(value: unknown): value is RegressionConfirmation {
 }
 
 function isScore(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 100;
+  return isInteger(value) && value >= 0 && value <= 100;
+}
+
+function isInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

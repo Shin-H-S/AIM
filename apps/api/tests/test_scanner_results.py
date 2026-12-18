@@ -243,6 +243,12 @@ def test_lighthouse_result_without_remeasurements_stores_none(session: Session) 
 
     session.expire_all()
     assert session.scalars(select(LighthouseResult)).one().performance_remeasurements is None
+    assert remeasurements_are_sql_null(session) is True
+
+
+def remeasurements_are_sql_null(session: Session) -> bool | None:
+    """재측정 칸이 DB에서 NULL인가. JSON의 null 값이 들어가 있으면 False다."""
+    return session.scalar(select(LighthouseResult.performance_remeasurements.is_(None)))
 
 
 def test_recording_again_does_not_keep_remeasurements_of_an_earlier_attempt(
@@ -263,3 +269,5 @@ def test_recording_again_does_not_keep_remeasurements_of_an_earlier_attempt(
     stored = session.scalars(select(LighthouseResult)).one()
     assert stored.performance_score == 93
     assert stored.performance_remeasurements is None
+    # "다시 재지 않은 검사"는 DB에서도 NULL이어야 운영에서 `IS NOT NULL`로 셀 수 있다.
+    assert remeasurements_are_sql_null(session) is True

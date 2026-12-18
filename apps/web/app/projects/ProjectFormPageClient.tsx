@@ -629,9 +629,7 @@ function ProjectForm({
         </label>
 
         <label
-          className={`flex items-start gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 ${
-            form.scheduledScansEnabled ? "" : "opacity-60"
-          }`}
+          className="flex items-start gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4"
           htmlFor="scheduled_scenarios_enabled"
         >
           <input
@@ -647,7 +645,12 @@ function ProjectForm({
             type="checkbox"
           />
           <span>
-            <span className="block text-sm font-semibold text-slate-700 dark:text-slate-200">
+            {/* 고를 수 없을 때 제목만 흐리게 한다 — 아래 설명은 왜 못 고르는지 알려 주므로 읽혀야 한다. */}
+            <span
+              className={`block text-sm font-semibold text-slate-700 dark:text-slate-200 ${
+                form.scheduledScansEnabled ? "" : "opacity-60"
+              }`}
+            >
               정기 검사에 시나리오 포함
             </span>
             <span

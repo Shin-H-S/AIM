@@ -83,7 +83,7 @@ def run(
     ("ending", "reason"),
     [
         ((), EndReason.FINISHED),
-        ((finish(), RuntimeError("asked again after finish")), EndReason.FINISHED),
+        ((finish(), finish(), RuntimeError("asked after the end")), EndReason.FINISHED),
         ((open_page("/"),) * 30, EndReason.TOOL_CALL_LIMIT),
         ((ModelStoppedError(EndReason.MODEL_REFUSED),), EndReason.MODEL_REFUSED),
         ((ModelStoppedError(EndReason.MODEL_TRUNCATED),), EndReason.MODEL_TRUNCATED),
@@ -104,6 +104,16 @@ def test_session_keeps_proposals_however_it_ends(
     assert (result.error is not None) is (reason == EndReason.ERROR)
     assert (result.policy, result.llm_calls) == ("scripted", [llm_call()])
     assert [entry.call for entry in result.trace[:2]] == [open_page("/"), draft()]
+
+
+def test_a_policy_may_go_on_after_it_heard_what_is_left() -> None:
+    menu = propose("메뉴", ("navigate", "/"), ("assert_element_exists", "1-2"))
+    policy = ScriptedPolicy(draft(), finish(), menu, finish(), RuntimeError("asked after the end"))
+    result = run(policy)
+
+    assert result.end_reason == EndReason.FINISHED
+    assert [proposal.name for proposal in result.proposals] == ["첫 화면", "메뉴"]
+    assert policy.results[2].content["left"] == [{"path": "/", "not_checked": {"1-2": "메뉴"}}]
 
 
 def test_the_call_that_crashed_the_browser_is_written_down() -> None:

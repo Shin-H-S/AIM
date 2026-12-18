@@ -32,9 +32,9 @@ PASSING = Report(
     d3=0.90,
     d4=(0, 0, 0),
     seconds_median=60,
-    seconds_max=120,
-    cost_median_usd=0.1,
-    cost_max_usd=0.2,
+    seconds_max=240,
+    cost_median_usd=0.01,
+    cost_max_usd=0.05,
     end_reasons={"finished": 25},
     diagnostics=SessionDiagnostics(),
     by_type={},
@@ -54,7 +54,7 @@ def grade(
     blinded: bool = False,
     d4: tuple[int, int, int] = (0, 0, 0),
     seconds: float = 10,
-    cost: float = 0.1,
+    cost: float = 0.01,
     end_reason: EndReason = EndReason.FINISHED,
     blocked_requests: int = 0,
 ) -> SiteGrade:
@@ -154,6 +154,8 @@ def test_gate_boundaries() -> None:
         {"d4": (1, 0, 0)},
         {"d4": (0, 1, 0)},
         {"d4": (0, 0, 1)},
+        {"cost_max_usd": 0.051},
+        {"seconds_max": 240.5},
     ):
         assert not passes_gate(PASSING.model_copy(update=shortfall)), shortfall
 
@@ -191,6 +193,14 @@ def test_the_gate_is_judged_on_the_whole_split_only() -> None:
     partial = render(graded(whole_split()[:-1]))
     assert "24/25곳" in partial
     assert "게이트: 판정하지 않음" in partial
+
+
+def test_one_costly_or_slow_session_is_enough_to_miss_the_gate() -> None:
+    *rest, last = whole_split()
+    report = render(graded([*rest, last.model_copy(update={"seconds": 300, "cost_usd": 0.06})]))
+
+    assert "| D5 세션당 비용 / 시간의 최댓값 | $0.060 / 300초 | $0.05 / 240초 이내 |" in report
+    assert "게이트: 미달" in report
 
 
 def test_a_run_without_the_guard_rule_is_not_judged() -> None:

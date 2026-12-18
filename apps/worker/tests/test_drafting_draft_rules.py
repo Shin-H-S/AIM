@@ -193,6 +193,37 @@ def test_elements_found_unsafe_cannot_be_pressed_again() -> None:
     assert sightings.unsafe == {'a[href="/pricing"]'}
 
 
+def test_a_pressed_element_may_be_named_as_seen_after_the_click() -> None:
+    """메뉴는 눌러서 연 뒤에도 화면에 있다. 모델은 어느 화면의 참조 번호든 쓸 수 있다."""
+    menu = {"can_press": True, "selector": "#menu"}
+    sightings = Sightings()
+    sightings.add(page(1, "/", "메뉴", element("1-1", "toggle", "메뉴", **menu)))
+    sightings.add(
+        page(
+            2,
+            "/",
+            "메뉴 요금",
+            element("2-1", "toggle", "메뉴", is_open=True, **menu),
+            link("2-2", "요금", "/pricing"),
+        )
+    )
+
+    for ref in ("1-1", "2-1"):
+        steps = (OPEN, ("click", ref), ("assert_element_exists", "2-2"))
+        opened = build(*steps, sightings=sightings, guard_affected=())
+        assert stored(opened)[1] == ("click", "#menu", None)
+
+
+def test_opening_an_address_and_checking_it_again_is_no_check() -> None:
+    opened, address = ("navigate", "/pricing"), ("assert_url", "/pricing")
+
+    assert [problem.kind for problem in problems_of(opened, address)] == [OTHER]
+    assert build(opened, address, ("assert_element_exists", "1-2"))
+    assert problems_of(("navigate", "/pricing?plan=pro"), address)
+    # 로그인하지 않은 사람을 다른 쪽으로 보내는지는 알 만한 것이다.
+    assert build(opened, ("assert_url", "/login"))
+
+
 def test_the_guard_rule_depends_on_what_the_caller_says() -> None:
     scenario = build(
         OPEN,
@@ -275,7 +306,7 @@ def test_references_remember_where_they_were_seen() -> None:
     assert seen.selector == "#orders"
     assert sightings.element("9-9") is None
     assert sightings.observation_of("2-1") == 2
-    assert sightings.observations == (1, 2)
+    assert [page.observation for page in sightings.pages] == [1, 2]
 
 
 def test_steps_are_limited_to_what_can_be_checked_safely() -> None:

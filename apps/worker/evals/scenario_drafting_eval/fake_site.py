@@ -21,6 +21,7 @@ class Block:
     html: str  # "{cls}"와 "{build}" 자리에는 그릴 때 사이트의 class_prefix와 build가 들어간다
     key: str | None = None  # 핵심 요소의 이름. 핵심 구획은 자기 제목이나 고유 문구를 갖는다
     is_note: bool = False  # 핵심과 무관한 문구
+    reworded: str | None = None  # 같은 구획을 다른 문구로 쓴 html. 소개 문구에만 있다
     late_ms: int = 0  # 이만큼 늦게 그려진다
     revealed_by: str | None = None  # data-opens="<이름>" 토글을 눌러야 DOM에 생긴다
 

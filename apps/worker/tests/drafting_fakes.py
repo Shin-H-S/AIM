@@ -39,6 +39,18 @@ def button(text: str, selector: str, *, can_press: bool = True) -> PageElement:
     )
 
 
+def toggle(text: str, selector: str, *, is_open: bool = False) -> PageElement:
+    return PageElement(
+        ref=None,
+        kind="toggle",
+        text=text,
+        can_press=True,
+        selector=selector,
+        path=None,
+        is_open=is_open,
+    )
+
+
 @dataclass(frozen=True)
 class Screen:
     """보여 줄 화면. 참조 번호는 보여 줄 때마다 새로 붙는다(관찰 번호-순서)."""

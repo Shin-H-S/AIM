@@ -187,7 +187,7 @@ def run_session(
             if call is None:
                 return EndReason.FINISHED
             previous = use(call)
-            if call.name == "finish":
+            if previous.content.get("finished"):
                 return EndReason.FINISHED
         return limit
 

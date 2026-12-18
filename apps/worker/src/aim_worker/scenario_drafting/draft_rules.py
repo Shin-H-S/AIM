@@ -122,8 +122,8 @@ class Sightings:
         return frozenset(self._unsafe)
 
     @property
-    def observations(self) -> tuple[int, ...]:
-        return tuple(self._pages)
+    def pages(self) -> tuple[PageSummary, ...]:
+        return tuple(self._pages.values())
 
 
 class DraftRejectedError(Exception):
@@ -174,9 +174,27 @@ def _problems_of_shape(draft: ScenarioDraft) -> list[Refusal]:
         problems.append(mistake("첫 스텝은 navigate여야 합니다."))
     if len(draft.steps) > MAX_DRAFT_STEPS:
         problems.append(mistake(f"스텝은 {MAX_DRAFT_STEPS}개까지입니다."))
-    if ASSERTIONS.isdisjoint(step.action for step in draft.steps):
+    actions = {step.action for step in draft.steps}
+    if ASSERTIONS.isdisjoint(actions):
         problems.append(mistake("assert_로 시작하는 확인 스텝이 하나 이상 있어야 합니다."))
+    if not ASSERTIONS.isdisjoint(actions) and _only_repeats_what_it_opened(draft):
+        problems.append(
+            mistake("연 주소를 다시 확인할 뿐입니다. 그 화면의 요소나 글을 확인하세요.")
+        )
     return problems
+
+
+def _only_repeats_what_it_opened(draft: ScenarioDraft) -> bool:
+    opened = ""
+    for step in draft.steps:
+        value = step.value.strip()
+        if step.action == "navigate":
+            opened = value
+        elif step.action == "click" or (
+            step.action in ASSERTIONS and not (step.action == "assert_url" and value in opened)
+        ):
+            return False
+    return True
 
 
 class _StepBuilder:

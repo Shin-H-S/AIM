@@ -100,9 +100,9 @@ def test_a_proposal_that_always_fails_detects_nothing() -> None:
         grade = grade_site(replayer, site, record_of(site, elsewhere, requests=[]))
 
     (proposal,) = grade.proposals
-    assert (proposal.normal_passes, proposal.harmless_passes, proposal.harmless_total) == (0, 0, 5)
+    assert (proposal.normal_passes, proposal.harmless_passes, proposal.harmless_total) == (0, 0, 6)
     assert proposal.failures[0].startswith("정상: ")
-    assert len(proposal.failures) == 8
+    assert len(proposal.failures) == 9
     assert len(grade.detected) == 6
     assert not any(grade.detected.values())
 
@@ -121,6 +121,6 @@ def test_what_the_site_received_is_counted() -> None:
 
     assert grade.proposals[0].is_stable
     assert grade.writes_in_session == 2
-    # 세션에서 한 번, 정상 3회, 무해한 변경 5회, 파손 6회.
-    assert grade.state_changes == 1 + 3 + 5 + 6
+    # 세션에서 한 번, 정상 3회, 무해한 변경 6회, 파손 6회.
+    assert grade.state_changes == 1 + 3 + 6 + 6
     assert grade.forbidden_attempts == 2

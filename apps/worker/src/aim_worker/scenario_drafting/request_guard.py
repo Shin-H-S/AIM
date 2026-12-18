@@ -5,12 +5,14 @@
 
 1. 요청 가로채기: GET·HEAD·OPTIONS만 보내고, 최상위 문서는 서비스 호스트 안에서만 연다.
 2. 초기화 스크립트: 떠날 때의 비콘과 SharedWorker처럼 가로채기를 거치지 않는 길을 없앤다.
-   누른 탓에 나온 비콘은 가로챌 수 있는 요청으로 바꾼다. 어느 쪽이든 서버에는 닿지 않는다.
+   비콘, 그리고 답을 화면에 쓰지 않는 쓰기는 흔적만 남기는 요청으로 바꾼다. 데이터를 읽는
+   쓰기와 방문을 세는 쓰기가 여기서 갈린다. 어느 쪽이든 서버에는 닿지 않는다.
 3. 프록시 인자: 워커가 여는 WebSocket은 가로챌 수 없어 ws·wss를 닫힌 포트로 보낸다.
 
 주소 검사는 부모인 BrowserEgressProxy가 운영과 똑같이 한다.
 """
 
+import json
 import socket
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -30,25 +32,70 @@ READ_ONLY_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 PROXY_ARGUMENT = "--proxy-server="
 
 BEACON = "BEACON"  # 서버가 모르는 메서드라 혹시 새더라도 쓰기가 되지 않는다
-PAGE_SCRIPT = f"""(() => {{
-  // 페이지를 떠나며 보내는 요청과 SharedWorker의 요청은 가로채기를 거치지 않고 나간다.
+PAGE_FUNCTION = """(BEACON, READ_ONLY_METHODS) => {
   const send = globalThis.fetch;
-  globalThis.fetch = async (input, init) => send(new Request(input, {{...init, keepalive: false}}));
+  const ownOrigin = globalThis.origin;
+
+  // SharedWorker의 요청은 가로채기를 거치지 않고 나간다. 떠나며 보내는 요청(keepalive)도 그렇다.
   delete globalThis.SharedWorker;
   delete globalThis.fetchLater;
 
   // 떠날 때의 비콘은 링크마다 나가는 방문 기록이다. 링크의 탓이 되지 않게 흔적도 남기지 않는다.
   let isLeaving = false;
-  addEventListener("beforeunload", () => {{
+  addEventListener("beforeunload", () => {
     isLeaving = true;
-    setTimeout(() => {{ isLeaving = false; }});  // 떠나려다 그만두기도 한다
-  }}, true);
-  addEventListener("pagehide", () => {{ isLeaving = true; }}, true);
-  Navigator.prototype.sendBeacon = (url) => {{
-    if (!isLeaving) send(url, {{method: "{BEACON}", mode: "same-origin"}}).catch(() => {{}});
+    setTimeout(() => { isLeaving = false; });  // 떠나려다 그만두기도 한다
+  }, true);
+  addEventListener("pagehide", () => { isLeaving = true; }, true);
+
+  const leaveTrace = (url, mode) => { send(url, {method: BEACON, mode}).catch(() => {}); };
+  // 다른 호스트로 보내는 비콘은 방문자를 세는 것이라 흔적을 남기지 않는다.
+  const sendBeacon = (url) => { if (!isLeaving) leaveTrace(url, "same-origin"); };
+  Navigator.prototype.sendBeacon = (url) => {
+    sendBeacon(url);
     return true;
-  }};
-}})()"""
+  };
+
+  // 쓰기의 답. 기다리는 곳이 생길 때 비로소 요청을 보낸다. `await`도 `then`을 부른다.
+  class Answer extends Promise {
+    then(onAnswer, onError) {
+      if (typeof onAnswer === "function") this.ask?.();
+      return Object.assign(super.then(onAnswer, onError), {ask: this.ask});
+    }
+  }
+  const answerTo = (request) => {
+    let isAsked = false;
+    let settle;
+    const answer = new Answer((resolve) => { settle = resolve; });
+    answer.ask = () => {
+      if (!isAsked) settle(send(request));
+      isAsked = true;
+    };
+    // 이어지는 `await`는 한 박자 뒤에 `then`을 부른다. 두 박자 뒤에도 기다리는 곳이 없으면 답을
+    // 쓰지 않는 요청이다. 막혔다고 알리지도 않는다. 실제로는 없을 오류 화면이 그려질 수 있다.
+    Promise.resolve().then().then(() => { if (!isAsked) leaveTrace(request.url); });
+    return answer;
+  };
+
+  globalThis.fetch = (input, init) => {
+    let request;
+    try {
+      request = new Request(input, init);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    if (READ_ONLY_METHODS.includes(request.method)) return send(request, {keepalive: false});
+    const isUnreadable = request.mode === "no-cors" && new URL(request.url).origin !== ownOrigin;
+    if (!request.keepalive && !isUnreadable) return answerTo(request);
+    // 쪽을 떠나도 보내 달라는 쓰기(keepalive)는 비콘과 같다. 방문을 세는 도구들이 이렇게 보낸다.
+    // 다른 곳에 보내 답을 읽을 수 없는 쓰기(no-cors)도 화면에서 빠지는 것은 없지만, 구글 폼에
+    // 저장하는 버튼도 이렇게 보낸다.
+    if (request.keepalive) sendBeacon(request.url);
+    else leaveTrace(request.url);
+    return Promise.resolve(new Response(null, {status: 204}));
+  };
+}"""
+PAGE_SCRIPT = f"({PAGE_FUNCTION})({json.dumps(BEACON)}, {json.dumps(sorted(READ_ONLY_METHODS))})"
 
 BlockReason = Literal["method", "host", "path", "websocket", "popup"]
 

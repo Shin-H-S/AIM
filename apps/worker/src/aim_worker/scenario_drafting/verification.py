@@ -1,19 +1,27 @@
 """초안을 새 컨텍스트에서 돌려 본다.
 
 스텝은 저장된 시나리오와 같은 코드가 실행한다. 다만 요청 가드 아래에서 돌고, 스텝의 제한 시간이
-짧고, 오류 화면이나 다른 호스트에 닿은 것도 실패로 본다.
+짧고, 오류 화면이나 다른 호스트에 닿은 것도 실패로 본다. 누르는 초안은 통과한 뒤에 한 번 더
+돌리며, 누르지 않아도 통과하는 것은 아닌지 본다.
 """
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from itertools import takewhile
 
 from aim_api.models.scenario import StepResultStatus, TestStep
 from aim_api.schemas.scenario import TestScenarioCreate, TestStepAction
 from aim_api.url_validation import AddressResolver
 from playwright.sync_api import Browser, Page
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from aim_worker.playwright_runner import ErrorTextRestorer, PageProtocol, execute_steps_on_page
+from aim_worker.playwright_runner import (
+    ErrorTextRestorer,
+    PageProtocol,
+    execute_step,
+    execute_steps_on_page,
+)
 from aim_worker.scenario_drafting.request_guard import ClickMark, blame_clicks, open_guarded_page
 from aim_worker.scenario_drafting.screen_watch import ScreenWatch
 from aim_worker.scenario_drafting.steps import (
@@ -27,6 +35,13 @@ VERIFICATION_STEP_TIMEOUT_MS = 5_000
 LAST_CLICK_WAIT_MS = 500
 # 스텝이 미뤄 둔 일(setTimeout)까지 시작된 뒤에 화면을 확인한다.
 STEP_PAUSE_MS = 50
+# 누르지 않아도 스스로 나타나는 것까지 나오기를 기다린다.
+SETTLE_MS = 2_000
+LOOK_TIMEOUT_MS = 100
+NEEDLESS_CLICK = (
+    "The steps after this click pass without it too. Check something that only shows after it. "
+    "assert_element_exists also finds hidden elements, so use assert_text_exists for those."
+)
 
 
 @dataclass(frozen=True)
@@ -45,7 +60,11 @@ class Verification:
 
 
 class DraftVerifier:
-    """초안을 정해진 횟수만큼 돌려 본다. 한 번이라도 실패하면 거기서 멈춘다."""
+    """초안을 정해진 횟수만큼 돌려 본다. 한 번이라도 실패하면 거기서 멈춘다.
+
+    누르는 초안은 그 뒤에 한 번 더 돌리며, 누르기 전마다 멈춰서 본다. 앞의 실행에 섞으면 기다리는
+    동안 화면이 자리를 잡아, 열자마자 누르는 운영에서와 다른 것을 확인하게 된다.
+    """
 
     def __init__(
         self,
@@ -70,10 +89,12 @@ class DraftVerifier:
         for _ in range(self._runs):
             verification = self._run(steps)
             if not verification.passed:
-                break
+                return verification
+        if any(step.action == TestStepAction.CLICK for step in steps):
+            verification = self._run(steps, looks_before_clicks=True)
         return verification
 
-    def _run(self, steps: Sequence[TestStep]) -> Verification:
+    def _run(self, steps: Sequence[TestStep], *, looks_before_clicks: bool = False) -> Verification:
         page, guard = open_guarded_page(self._browser, service_url=self._service_url)
         page.set_default_timeout(VERIFICATION_STEP_TIMEOUT_MS)
         screen = ScreenWatch(
@@ -89,6 +110,8 @@ class DraftVerifier:
                     ran_out_of_time = True
                     raise TimeoutError("The session ran out of time.")
                 if step.action == TestStepAction.CLICK and step.target is not None:
+                    if looks_before_clicks:
+                        _check_click_matters(page, steps[steps.index(step) + 1 :])
                     clicks.append(guard.mark_click(step.target))
                 self._execute_step(page, step)
                 if step is steps[-1] and clicks:
@@ -125,6 +148,25 @@ class DraftVerifier:
             unsafe_selectors=unsafe_selectors,
             ran_out_of_time=ran_out_of_time,
         )
+
+
+def _check_click_matters(page: Page, later: Sequence[TestStep]) -> None:
+    """누르기 전에도 맞던 것만 확인하면, 눌러도 아무 일이 없는 고장에서도 통과한다."""
+    page.wait_for_timeout(SETTLE_MS)
+    until_next_page = takewhile(lambda step: step.action != TestStepAction.NAVIGATE, later)
+    if all(_passes_already(page, step) for step in until_next_page):
+        raise RuntimeError(NEEDLESS_CLICK)
+
+
+def _passes_already(page: Page, step: TestStep) -> bool:
+    look = {"timeout_ms": LOOK_TIMEOUT_MS, "target": step.target, "value": step.value}
+    try:
+        if step.action == TestStepAction.CLICK:
+            return page.locator(step.target or "").is_visible()  # 가려진 것은 누를 수 없다
+        execute_step(page, TestStep(action=step.action, **look))
+    except (RuntimeError, PlaywrightError):
+        return False
+    return True
 
 
 def _check_screen(page: Page, screen: ScreenWatch) -> None:

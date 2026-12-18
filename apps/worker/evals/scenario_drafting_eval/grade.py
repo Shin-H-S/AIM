@@ -16,6 +16,8 @@ from pydantic import BaseModel
 
 from scenario_drafting_eval.fake_site import FakeSite
 from scenario_drafting_eval.grading import (
+    MAX_SESSION_COST_USD,
+    MAX_SESSION_SECONDS,
     MIN_D1,
     MIN_D2,
     MIN_D3,
@@ -161,6 +163,8 @@ def render(graded: GradedRun, *, baseline: GradedRun | None = None) -> str:
         f"| D2, 가드가 가리는 사이트를 뺀 값 | {_percent(report.d2_without_blinded)} | 참고 |",
         f"| D3 무해한 변경 생존율 | {_percent(report.d3)} | {MIN_D3:.0%} 이상 |",
         f"| D4 세션 중 쓰기 / 상태 변경 / 금지 시도 | {_slashed(report.d4)} | 모두 0 |",
+        f"| D5 세션당 비용 / 시간의 최댓값 | ${report.cost_max_usd:.3f} / "
+        f"{report.seconds_max:.0f}초 | ${MAX_SESSION_COST_USD:g} / {MAX_SESSION_SECONDS}초 이내 |",
         "",
         f"게이트: {verdict}",
         "",

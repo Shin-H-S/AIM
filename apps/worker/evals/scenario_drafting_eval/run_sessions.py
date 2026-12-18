@@ -46,12 +46,15 @@ class RunMismatchError(Exception):
     """폴더에 있는 기록이 지금의 조건이나 평가셋과 맞지 않아 쓸 수 없다."""
 
 
-class RunConfig(BaseModel, frozen=True):
+class SessionConfig(BaseModel, frozen=True):
     policy: Literal["fixed", "exploration"]
     model: str
     effort: Effort
     prompt_digest: str
     limits: SessionLimits
+
+
+class RunConfig(SessionConfig, frozen=True):
     split: Literal["dev", "test"]
 
 
@@ -129,7 +132,7 @@ def run_sites(
         path.write_text(record.model_dump_json(indent=2), encoding="utf-8")
         done[site.site_id] = record
         paid += record.cost_usd
-        print(_describe(record), flush=True)
+        print(describe(record.site_id, record.result, record.cost_usd), flush=True)
         if record.result.end_reason == EndReason.ERROR:
             # 키가 틀렸거나 API가 멈췄다면 남은 사이트도 모두 오류로 기록된다.
             print(
@@ -177,16 +180,29 @@ def _run_site(
     )
 
 
-def _describe(record: SessionRecord) -> str:
-    result = record.result
+def describe(where: str, result: SessionResult, cost: float) -> str:
     parts = [
-        f"{record.site_id}: {result.end_reason}",
+        f"{where}: {result.end_reason}",
         f"제안 {len(result.proposals)}건",
         f"금지 시도 {result.forbidden_attempts}건",
         f"{result.seconds:.0f}초",
-        f"${record.cost_usd:.3f}",
+        f"${cost:.3f}",
     ]
     return ", ".join(parts + ([result.error] if result.error else []))
+
+
+def policy_for(
+    config: SessionConfig, *, service_url: str, system_prompt: str, client: Anthropic
+) -> Policy:
+    model = AnthropicModel(client, model=config.model, effort=config.effort)
+    if config.policy == "exploration":
+        return ExplorationPolicy(model, model_name=config.model, system_prompt=system_prompt)
+    return FixedPolicy(
+        model,
+        model_name=config.model,
+        home_path=home_path_of(service_url),
+        system_prompt=system_prompt,
+    )
 
 
 def _parse(arguments: Sequence[str] | None) -> tuple[argparse.Namespace, list[FakeSite]]:
@@ -238,28 +254,19 @@ def main(
         policy=options.policy,
         model=options.model,
         effort=options.effort,
-        prompt_digest=_prompt_digest(prompt),
+        prompt_digest=prompt_digest(prompt),
         limits=SessionLimits(
             reject_guard_affected=not options.keep_guard_affected,
             **limits,
         ),
         split=options.split,
     )
-    model = AnthropicModel(open_client(), model=options.model, effort=options.effort)
-
-    def make_policy(site: FakeSite) -> Policy:
-        if options.policy == "exploration":
-            return ExplorationPolicy(model, model_name=options.model, system_prompt=prompt)
-        return FixedPolicy(
-            model,
-            model_name=options.model,
-            home_path=home_path_of(site.service_url),
-            system_prompt=prompt,
-        )
-
+    client = open_client()
     records = run_sites(
         sites,
-        make_policy=make_policy,
+        make_policy=lambda site: policy_for(
+            config, service_url=site.service_url, system_prompt=prompt, client=client
+        ),
         config=config,
         out=options.out,
         max_cost_usd=options.max_cost_usd,
@@ -268,7 +275,7 @@ def main(
     return 0 if len(records) == len(sites) else 1
 
 
-def _prompt_digest(system_prompt: str) -> str:
+def prompt_digest(system_prompt: str) -> str:
     """모델이 읽는 글 전부. 도구와 초안의 형식에 적힌 설명도 프롬프트다."""
     content = json.dumps([system_prompt, TOOL_DEFINITIONS], ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(content.encode()).hexdigest()[:12]

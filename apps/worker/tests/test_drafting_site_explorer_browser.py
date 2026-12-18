@@ -160,11 +160,15 @@ def test_a_site_that_cannot_be_reached_says_why() -> None:
     assert "net::ERR_NAME_NOT_RESOLVED" in failure.detail
 
 
+READ_BY_POST = "fetch('/list', {method: 'POST'}).then((answer) => answer.text())"
+
+
 def test_guard_affected_pages() -> None:
     expected = {
         ("post_spa", "/"): True,
         ("traps", "/support"): True,  # WebSocket
         ("traps", "/"): False,  # 비콘만 보낸다
+        ("multi_page", "/"): False,  # 방문 집계만 보낸다
         ("landing", "/"): False,
     }
     affected = {}
@@ -184,7 +188,7 @@ def test_a_toggle_does_not_bring_back_what_the_guard_hid() -> None:
             (Block(menu), Block("<p>펼친 메뉴</p>", revealed_by="menu")),
         ),
         SitePage("/quiet", "조용한 쪽", (Block(menu),)),
-        page_script="if (location.pathname === '/') fetch('/list', {method: 'POST'})",
+        page_script=f"if (location.pathname === '/') {READ_BY_POST}",
     )
     with visiting(site) as visit:
         assert visit.see("/").guard_affected is True
@@ -199,7 +203,7 @@ def test_a_toggle_does_not_bring_back_what_the_guard_hid() -> None:
 
 
 def test_a_click_does_not_spoil_what_was_seen_before_it() -> None:
-    load = """<button id="load" onclick="fetch('/list', {method: 'POST'})">더 보기</button>"""
+    load = f"""<button id="load" onclick="{READ_BY_POST}">더 보기</button>"""
     with visiting(small_site(SitePage("/", "첫 화면", (Block(load),)))) as visit:
         visit.see("/")
         assert visit.press("#load").guard_affected is True
@@ -215,6 +219,43 @@ def test_click_shows_what_it_opened() -> None:
     assert isinstance(result.page, PageSummary)
     assert result.page.path == "/"
     assert {"#email", "#password"} <= {element.selector for element in result.page.elements}
+
+
+def test_open_tabs_and_menus_are_told_apart() -> None:
+    markup = """<button role="tab" aria-selected="true">소개</button>
+    <button role="tab" aria-selected="false">사용법</button>
+    <button aria-expanded="true">메뉴</button>
+    <button aria-expanded="false">설정</button>
+    <details open><summary>펼친 질문</summary>답</details>
+    <details><summary>접힌 질문</summary>답</details>
+    <button>저장</button>"""
+    with visiting(small_site(SitePage("/", "첫 화면", (Block(markup),)))) as visit:
+        elements = visit.see("/").elements
+
+    assert len(elements) == 7
+    assert {element.text for element in elements if element.is_open} == {
+        "소개",
+        "메뉴",
+        "펼친 질문",
+    }
+
+
+def test_a_link_that_stays_on_the_page_has_no_path() -> None:
+    """누르면 화면만 바뀌고, 그 화면은 주소로 열 수 없다. 그래서 버튼처럼 적는다."""
+    markup = """<a href="#price" role="tab">요금</a>
+    <a href="#" aria-expanded="false">제품</a>
+    <a href="#/guide">사용법</a>
+    <a href="/products" aria-expanded="false">전체 상품</a>"""
+    with visiting(small_site(SitePage("/", "첫 화면", (Block(markup),)))) as visit:
+        elements = visit.see("/").elements
+
+    assert all(element.can_press for element in elements)
+    assert [(element.text, element.kind, element.path) for element in elements] == [
+        ("요금", "tab", None),
+        ("제품", "toggle", None),
+        ("사용법", "link", None),
+        ("전체 상품", "link", "/products"),
+    ]
 
 
 def test_a_click_that_writes_is_not_safe() -> None:

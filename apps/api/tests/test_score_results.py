@@ -1,5 +1,5 @@
-from datetime import UTC, datetime
-from uuid import uuid4
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
 
 from aim_api.models.check_run import CheckRun, CheckRunStatus
 from aim_api.models.project import Project
@@ -571,3 +571,147 @@ def test_record_score_result_deducts_console_errors_from_functional_stability(
     assert {"code": "console_errors_deducted", "errors": 2, "points": 10} in breakdown_by_key[
         "functional_stability"
     ]["reasons"]
+
+
+EARLIER = datetime(2026, 7, 1, 1, tzinfo=UTC)
+
+
+def add_scenario(session: Session, *, project: Project, is_active: bool = True) -> TestScenario:
+    scenario = TestScenario(
+        project_id=project.id,
+        name=f"Scenario {uuid4()}",
+        description=None,
+        is_active=is_active,
+    )
+    session.add(scenario)
+    session.commit()
+    session.refresh(scenario)
+    return scenario
+
+
+def add_scenario_run(
+    session: Session,
+    *,
+    project: Project,
+    scenario: TestScenario,
+    status: ScenarioRunStatus,
+    check_run: CheckRun | None = None,
+    created_at: datetime = EARLIER,
+) -> ScenarioRun:
+    scenario_run = ScenarioRun(
+        project_id=project.id,
+        scenario_id=scenario.id,
+        check_run_id=check_run.id if check_run is not None else None,
+        requested_by_id=project.owner_id,
+        status=status.value,
+        trigger_source="check_run" if check_run is not None else "manual",
+        created_at=created_at,
+    )
+    session.add(scenario_run)
+    session.commit()
+    session.refresh(scenario_run)
+    return scenario_run
+
+
+def scenario_results_for(
+    session: Session,
+    *,
+    project: Project,
+    check_run: CheckRun,
+) -> set[UUID]:
+    return {
+        scenario_run.id
+        for scenario_run in score_results.list_latest_terminal_scenario_runs(
+            session,
+            project_id=project.id,
+            check_run_id=check_run.id,
+        )
+    }
+
+
+def test_scenario_results_for_a_check_are_its_own_runs_when_it_ran_every_scenario(
+    session: Session,
+) -> None:
+    project, check_run = create_check_run(session)
+    scenario = add_scenario(session, project=project)
+    add_scenario_run(session, project=project, scenario=scenario, status=ScenarioRunStatus.FAILED)
+    own_run = add_scenario_run(
+        session,
+        project=project,
+        scenario=scenario,
+        status=ScenarioRunStatus.COMPLETED,
+        check_run=check_run,
+    )
+
+    assert scenario_results_for(session, project=project, check_run=check_run) == {own_run.id}
+
+
+def test_scenario_results_for_a_check_carry_the_last_result_of_a_scenario_it_did_not_run(
+    session: Session,
+) -> None:
+    project, check_run = create_check_run(session)
+    ran = add_scenario(session, project=project)
+    left_out = add_scenario(session, project=project)
+    add_scenario_run(
+        session,
+        project=project,
+        scenario=left_out,
+        status=ScenarioRunStatus.COMPLETED,
+        created_at=EARLIER,
+    )
+    last_result = add_scenario_run(
+        session,
+        project=project,
+        scenario=left_out,
+        status=ScenarioRunStatus.FAILED,
+        created_at=EARLIER + timedelta(hours=1),
+    )
+    own_run = add_scenario_run(
+        session,
+        project=project,
+        scenario=ran,
+        status=ScenarioRunStatus.COMPLETED,
+        check_run=check_run,
+    )
+
+    # 이 검사가 돌리지 않은 시나리오의 실패가, 다른 시나리오가 통과했다는 이유로 사라지면 안 된다.
+    assert scenario_results_for(session, project=project, check_run=check_run) == {
+        own_run.id,
+        last_result.id,
+    }
+
+
+def test_scenario_results_for_a_check_do_not_carry_results_of_scenarios_turned_off(
+    session: Session,
+) -> None:
+    project, check_run = create_check_run(session)
+    ran = add_scenario(session, project=project)
+    turned_off = add_scenario(session, project=project, is_active=False)
+    add_scenario_run(session, project=project, scenario=turned_off, status=ScenarioRunStatus.FAILED)
+    own_run = add_scenario_run(
+        session,
+        project=project,
+        scenario=ran,
+        status=ScenarioRunStatus.COMPLETED,
+        check_run=check_run,
+    )
+
+    assert scenario_results_for(session, project=project, check_run=check_run) == {own_run.id}
+
+
+def test_scenario_results_for_a_check_do_not_carry_an_old_result_for_a_run_still_in_progress(
+    session: Session,
+) -> None:
+    project, check_run = create_check_run(session)
+    scenario = add_scenario(session, project=project)
+    add_scenario_run(session, project=project, scenario=scenario, status=ScenarioRunStatus.FAILED)
+    add_scenario_run(
+        session,
+        project=project,
+        scenario=scenario,
+        status=ScenarioRunStatus.RUNNING,
+        check_run=check_run,
+    )
+
+    # 이 검사가 그 시나리오를 돌리는 중이다. 끝나면 그 결과를 쓴다 — 옛 결과로 미리 판단하지 않는다.
+    assert scenario_results_for(session, project=project, check_run=check_run) == set()

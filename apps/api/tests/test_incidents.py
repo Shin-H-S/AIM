@@ -840,6 +840,38 @@ def test_check_with_passing_linked_scenario_resolves_scenario_incident(session: 
     ]
 
 
+def test_check_that_ran_only_some_scenarios_keeps_incident_open_for_one_it_left_out(
+    session: Session,
+) -> None:
+    user, project, _failed_scenario = open_scenario_failure_incident(session)
+    other_scenario = create_scenario(session, project=project)
+    # 정기 검사는 인증된 호스트 안에서만 움직이는 시나리오만 돌린다. 실패했던 시나리오가
+    # 거기서 빠지면, 이 검사에는 다른 시나리오의 통과 결과만 묶인다.
+    check_run = create_check_run_without_scenarios(
+        session,
+        project=project,
+        requested_by_id=user.id,
+    )
+    create_scenario_run(
+        session,
+        project=project,
+        scenario=other_scenario,
+        requested_by_id=user.id,
+        status=ScenarioRunStatus.COMPLETED,
+        ran_at=NEXT_CHECK_AT,
+        check_run=check_run,
+    )
+
+    result, score_result = sync_available_check_run(session, project=project, check_run=check_run)
+
+    # 실패했던 시나리오는 다시 돌지 않았다. 다른 시나리오가 통과했다고 복구는 아니다.
+    assert score_result.deployment_risk == "RISK"
+    assert result.resolved_incidents == []
+    incident = session.scalars(select(Incident)).one()
+    assert incident.status == IncidentStatus.OPEN.value
+    assert alert_types(session) == [AlertType.INCIDENT_OPENED.value]
+
+
 def test_check_without_scenarios_still_resolves_other_incidents(session: Session) -> None:
     user, project = create_project(session)
     scenario = create_scenario(session, project=project)

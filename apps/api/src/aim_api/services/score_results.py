@@ -1,4 +1,4 @@
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -19,6 +19,7 @@ from aim_api.models.scenario import (
     ScenarioRunStatus,
     StepResult,
     StepResultStatus,
+    TestScenario,
 )
 from aim_api.services.regression_judgments import (
     JUDGED_CATEGORY_KEYS,
@@ -32,7 +33,7 @@ from aim_api.services.regression_judgments import (
 )
 
 # 컬럼 길이는 32자다.
-SCORING_VERSION = "2026-12-18.remeasure-v1"
+SCORING_VERSION = "2026-12-19.scenario-carry-v1"
 # 2: 평소 대비 회귀 판정(`regression` 블록)이 추가됐다. 1에는 그 블록이 없다.
 SCORE_BREAKDOWN_VERSION = 2
 
@@ -715,10 +716,29 @@ def list_latest_terminal_scenario_runs(
     project_id: UUID,
     check_run_id: UUID | None = None,
 ) -> list[ScenarioRun]:
+    """이 검사의 점수가 읽는 시나리오 결과.
+
+    검사가 시나리오를 돌렸으면 그 결과를 쓴다. 그 검사가 돌리지 않은 켜진 시나리오는 마지막
+    결과를 이어 쓴다 — 정기 검사는 일부 시나리오만 돌릴 수 있는데, 빠진 시나리오의 실패가
+    다른 시나리오의 통과에 가려지면 안 된다. 시나리오를 하나도 돌리지 않은 검사는 시나리오마다
+    마지막 결과를 쓴다.
+    """
     terminal_statuses = {
         ScenarioRunStatus.COMPLETED.value,
         ScenarioRunStatus.FAILED.value,
     }
+    latest_terminal_runs = (
+        select(ScenarioRun)
+        .where(
+            ScenarioRun.project_id == project_id,
+            ScenarioRun.status.in_(terminal_statuses),
+        )
+        .order_by(
+            ScenarioRun.scenario_id.asc(),
+            ScenarioRun.created_at.desc(),
+            ScenarioRun.id.desc(),
+        )
+    )
     if check_run_id is not None:
         linked_scenario_runs = list(
             session.scalars(
@@ -728,27 +748,32 @@ def list_latest_terminal_scenario_runs(
             )
         )
         if linked_scenario_runs:
+            # 아직 도는 실행도 '이 검사가 돌린 시나리오'다. 끝나면 그 결과로 다시 채점한다.
+            ran_scenario_ids = {scenario_run.scenario_id for scenario_run in linked_scenario_runs}
+            carried_over_runs = first_run_per_scenario(
+                session.scalars(
+                    latest_terminal_runs.join(
+                        TestScenario,
+                        TestScenario.id == ScenarioRun.scenario_id,
+                    ).where(
+                        TestScenario.is_active.is_(True),
+                        ScenarioRun.scenario_id.not_in(ran_scenario_ids),
+                    )
+                )
+            )
             return [
-                scenario_run
-                for scenario_run in linked_scenario_runs
-                if scenario_run.status in terminal_statuses
+                *(
+                    scenario_run
+                    for scenario_run in linked_scenario_runs
+                    if scenario_run.status in terminal_statuses
+                ),
+                *carried_over_runs,
             ]
 
-    scenario_runs = list(
-        session.scalars(
-            select(ScenarioRun)
-            .where(
-                ScenarioRun.project_id == project_id,
-                ScenarioRun.status.in_(terminal_statuses),
-            )
-            .order_by(
-                ScenarioRun.scenario_id.asc(),
-                ScenarioRun.created_at.desc(),
-                ScenarioRun.id.desc(),
-            )
-        )
-    )
+    return first_run_per_scenario(session.scalars(latest_terminal_runs))
 
+
+def first_run_per_scenario(scenario_runs: Iterable[ScenarioRun]) -> list[ScenarioRun]:
     latest_runs: list[ScenarioRun] = []
     seen_scenario_ids: set[UUID] = set()
     for scenario_run in scenario_runs:

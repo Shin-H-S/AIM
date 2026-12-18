@@ -35,7 +35,7 @@ IMPROVED = RegressionStatus.IMPROVED
 
 BASE_TIME = datetime(2026, 12, 1, tzinfo=UTC)
 
-SCORING_VERSION = "2026-12-18.remeasure-v1"
+SCORING_VERSION = "2026-12-19.scenario-carry-v1"
 
 # ADR 0005의 예: 10개면 평소 93 · 허용폭 4.88, 앞의 9개면 평소 93 · 허용폭 5(바닥값).
 PERFORMANCE_HISTORY = [93, 91, 95, 92, 96, 93, 94, 90, 93, 95]

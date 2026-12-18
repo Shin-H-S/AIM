@@ -15,6 +15,7 @@ from aim_api.models.scenario import (
 from aim_api.models.user import User
 from aim_api.schemas.ai_diagnosis import (
     AIDiagnosisEvidenceKind,
+    AIDiagnosisInput,
     AIDiagnosisSeverity,
     AIDiagnosisStatementType,
 )
@@ -618,6 +619,120 @@ def test_drop_from_previous_run_within_usual_range_is_not_a_regression(session: 
     # 직전 대비 사실은 근거로 그대로 남는다.
     assert evidence_by_id["run-comparison"].details["overall_score_delta"] == -5
     assert evidence_by_id["regression-judgment"].details["regressed_count"] == 0
+
+
+def remeasured(entry: dict[str, Any], outcome: str, *scores: int) -> dict[str, Any]:
+    """다시 재서 확인한 결과가 붙은 판정 (ADR 0005)."""
+    return {**entry, "confirmation": {"outcome": outcome, "remeasured": list(scores)}}
+
+
+def build_diagnosis_input_from_judgments(
+    session: Session,
+    *entries: dict[str, Any],
+) -> AIDiagnosisInput:
+    _, check_run = create_project_and_check_run(
+        session,
+        status=CheckRunStatus.COMPLETED,
+        failure_reason=None,
+    )
+    record_stable_score(
+        session,
+        check_run=check_run,
+        score_breakdown=usual_range_breakdown(*entries),
+    )
+    return ai_diagnosis_inputs.build_ai_diagnosis_input(session, check_run_id=check_run.id)
+
+
+SUSPECTED_PERFORMANCE = judgment_entry(
+    "web_performance",
+    "regressed",
+    current=87,
+    baseline=93,
+    tolerance=4.88,
+)
+STEADY_AVAILABILITY = judgment_entry(
+    "availability",
+    "within_usual_range",
+    current=100,
+    baseline=100,
+)
+
+
+def test_confirmed_regression_warning_tells_what_remeasuring_found(session: Session) -> None:
+    diagnosis_input = build_diagnosis_input_from_judgments(
+        session,
+        STEADY_AVAILABILITY,
+        remeasured(SUSPECTED_PERFORMANCE, "confirmed", 86),
+    )
+
+    statement_by_id = {statement.id: statement for statement in diagnosis_input.statements}
+    assert statement_by_id["usual-range-regression"].summary == (
+        "웹 성능 점수가 평소 수준(93점)보다 6점 낮습니다 — 평소 흔들림(±4.8점) 밖이고, "
+        "바로 다시 잰 값(86점)도 밖이었습니다."
+    )
+    evidence_by_id = {item.id: item for item in diagnosis_input.evidence_items}
+    evidence = evidence_by_id["regression-judgment"]
+    assert evidence.details["web_performance_confirmation"] == "confirmed"
+    assert evidence.details["web_performance_remeasured"] == "86"
+    # 다시 재지 않은 항목에는 확인 결과가 없다.
+    assert "availability_confirmation" not in evidence.details
+    assert "availability_remeasured" not in evidence.details
+    # 경고문이 이미 말하므로 근거 요약에서 되풀이하지 않는다.
+    assert evidence.summary == (
+        "Usual-range regression judgment: 1 regressed, 0 improved, 1 within the usual range "
+        "(of 2 judged categories)."
+    )
+
+
+def test_regression_that_could_not_be_remeasured_says_so(session: Session) -> None:
+    diagnosis_input = build_diagnosis_input_from_judgments(
+        session,
+        remeasured(SUSPECTED_PERFORMANCE, "unavailable"),
+    )
+
+    statement_by_id = {statement.id: statement for statement in diagnosis_input.statements}
+    assert statement_by_id["usual-range-regression"].summary == (
+        "웹 성능 점수가 평소 수준(93점)보다 6점 낮습니다 — 평소 흔들림(±4.8점) 밖입니다. "
+        "다시 재서 확인하지는 못했습니다."
+    )
+    evidence_by_id = {item.id: item for item in diagnosis_input.evidence_items}
+    evidence = evidence_by_id["regression-judgment"]
+    assert evidence.details["web_performance_confirmation"] == "unavailable"
+    assert evidence.details["web_performance_remeasured"] is None
+
+
+def test_suspicion_cancelled_by_remeasuring_is_evidence_but_not_a_warning(
+    session: Session,
+) -> None:
+    diagnosis_input = build_diagnosis_input_from_judgments(
+        session,
+        STEADY_AVAILABILITY,
+        remeasured(
+            {**SUSPECTED_PERFORMANCE, "status": "within_usual_range"},
+            "not_confirmed",
+            92,
+            89,
+        ),
+    )
+
+    # 첫 측정은 평소 범위 아래였지만 다시 잰 값이 평소 범위다 — 경고하지 않는다.
+    assert [statement.id for statement in diagnosis_input.statements] == [
+        "score-result-deployment-risk"
+    ]
+    evidence_by_id = {item.id: item for item in diagnosis_input.evidence_items}
+    evidence = evidence_by_id["regression-judgment"]
+    assert evidence.details["regressed_count"] == 0
+    assert evidence.details["web_performance_status"] == "within_usual_range"
+    assert evidence.details["web_performance_current"] == 87
+    assert evidence.details["web_performance_confirmation"] == "not_confirmed"
+    assert evidence.details["web_performance_remeasured"] == "92, 89"
+    # 허용폭을 넘은 첫 측정이 왜 회귀가 아닌지를 근거가 스스로 설명한다.
+    assert evidence.summary == (
+        "Usual-range regression judgment: 0 regressed, 0 improved, 2 within the usual range "
+        "(of 2 judged categories). "
+        "웹 성능의 첫 측정(87점)은 평소 수준(93점)보다 6점 낮았지만, "
+        "바로 다시 잰 두 번(92점, 89점)이 모두 평소 흔들림(±4.8점) 안이라 회귀로 보지 않습니다."
+    )
 
 
 @pytest.mark.parametrize(

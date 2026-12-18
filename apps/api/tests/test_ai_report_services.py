@@ -315,7 +315,13 @@ def test_generate_and_record_keeps_llm_for_scheduled_run_with_issues(session: Se
     assert ai_report.deployment_risk == "RISK"
 
 
-def usual_range_breakdown(*, web_performance_status: str, current: int) -> dict[str, Any]:
+def usual_range_breakdown(
+    *,
+    web_performance_status: str,
+    current: int,
+    confirmation: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    web_performance_confirmation = {} if confirmation is None else {"confirmation": confirmation}
     return {
         "version": 2,
         "regression": {
@@ -338,6 +344,7 @@ def usual_range_breakdown(*, web_performance_status: str, current: int) -> dict[
                     "delta": current - 93,
                     "tolerance": 6.0,
                     "history_count": 28,
+                    **web_performance_confirmation,
                 },
             ],
         },
@@ -440,6 +447,76 @@ def test_generate_and_record_keeps_llm_for_scheduled_usual_range_regression(
     assert [issue["id"] for issue in top_issues] == ["usual-range-regression"]
     regressed_areas = cast(list[dict[str, object]], ai_report.report_json["regressed_areas"])
     assert [area["metric_name"] for area in regressed_areas] == ["web_performance_score"]
+
+
+def test_generate_and_record_skips_llm_for_scheduled_suspicion_cancelled_by_remeasuring(
+    session: Session,
+) -> None:
+    _, check_run = create_project_and_check_run(session)
+    check_run.trigger_source = "scheduled"
+    session.commit()
+    record_score_result(
+        session,
+        check_run=check_run,
+        deployment_risk="STABLE",
+        grade="A",
+        overall_score=95,
+        # 첫 측정(86점)은 평소 범위 아래였지만 다시 잰 두 번이 평소 범위였다 (ADR 0005).
+        score_breakdown=usual_range_breakdown(
+            web_performance_status="within_usual_range",
+            current=86,
+            confirmation={"outcome": "not_confirmed", "remeasured": [92, 89]},
+        ),
+    )
+    record_previous_run_comparison(session, check_run=check_run, overall_score_delta=-7)
+    narrative_generator = FakeNarrativeGenerator()
+
+    ai_report = ai_reports.generate_and_record_ai_report(
+        session,
+        check_run_id=check_run.id,
+        narrative_generator=narrative_generator,
+    )
+
+    # 한 번 튄 낮은 측정 때문에 경고도, LLM 호출도 생기지 않는다.
+    assert narrative_generator.calls == 0
+    assert ai_report.generator == "deterministic"
+    assert ai_report.report_json["top_issues"] == []
+    assert ai_report.report_json["regressed_areas"] == []
+    assert ai_report.report_json["generation_warnings"] == []
+
+
+def test_generate_and_record_reports_what_remeasuring_found_for_a_confirmed_regression(
+    session: Session,
+) -> None:
+    _, check_run = create_project_and_check_run(session)
+    check_run.trigger_source = "scheduled"
+    session.commit()
+    record_score_result(
+        session,
+        check_run=check_run,
+        deployment_risk="STABLE",
+        grade="A",
+        overall_score=92,
+        score_breakdown=usual_range_breakdown(
+            web_performance_status="regressed",
+            current=86,
+            confirmation={"outcome": "confirmed", "remeasured": [85]},
+        ),
+    )
+    narrative_generator = FakeNarrativeGenerator()
+
+    ai_report = ai_reports.generate_and_record_ai_report(
+        session,
+        check_run_id=check_run.id,
+        narrative_generator=narrative_generator,
+    )
+
+    assert narrative_generator.calls == 1
+    regressed_areas = cast(list[dict[str, object]], ai_report.report_json["regressed_areas"])
+    assert [area["summary"] for area in regressed_areas] == [
+        "웹 성능 점수가 평소 수준(93점)보다 7점 낮습니다 — 평소 흔들림(±6점) 밖이고, "
+        "바로 다시 잰 값(85점)도 밖이었습니다."
+    ]
 
 
 def test_get_ai_report_raises_when_report_is_missing(session: Session) -> None:

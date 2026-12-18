@@ -622,6 +622,8 @@ def test_stored_confirmation_is_read_back() -> None:
         {"outcome": "not_confirmed", "remeasured": [-1]},
         # 재측정은 두 번까지다.
         {"outcome": "not_confirmed", "remeasured": [92, 89, 90]},
+        # 다시 잰 값이 없으면 의심을 취소할 수 없다.
+        {"outcome": "not_confirmed", "remeasured": []},
         # 판정(평소 범위)과 어긋나는 확인 결과.
         {"outcome": "confirmed", "remeasured": [86]},
         {"outcome": "unavailable", "remeasured": []},
@@ -646,6 +648,22 @@ def test_a_cancelled_confirmation_on_a_regressed_judgment_is_dropped() -> None:
 
     judgments = read_regression_judgments(breakdown)
 
+    assert judgments is not None
+    assert judgments[0].status == REGRESSED
+    assert judgments[0].confirmation is None
+
+
+def test_a_regression_confirmed_without_a_remeasured_value_is_read_as_unconfirmed() -> None:
+    entry = dict(
+        CANCELLED_ENTRY,
+        status="regressed",
+        confirmation={"outcome": "confirmed", "remeasured": []},
+    )
+    breakdown = {"regression": {"rule": "usual-range-v1", "categories": [entry]}}
+
+    judgments = read_regression_judgments(breakdown)
+
+    # 규칙은 다시 잰 값 없이 확정하지 않는다 — 읽을 수 없는 확인 결과로 보고 판정만 읽는다.
     assert judgments is not None
     assert judgments[0].status == REGRESSED
     assert judgments[0].confirmation is None

@@ -50,6 +50,7 @@ from aim_api.services import score_results as score_result_service
 from aim_api.services.regression_judgments import (
     REGRESSION_RULE,
     CategoryJudgment,
+    ConfirmationOutcome,
     RegressionStatus,
     describe_judgment,
     read_regression_judgments,
@@ -648,16 +649,32 @@ def build_regression_judgment_evidence(
         details[f"{judgment.key}_delta"] = judgment.delta
         details[f"{judgment.key}_tolerance"] = judgment.tolerance
         details[f"{judgment.key}_history_count"] = judgment.history_count
+        if judgment.confirmation is not None:
+            # 첫 측정이 평소 범위 아래라 다시 잰 항목 (ADR 0005). current와 delta는 첫 측정이다.
+            details[f"{judgment.key}_confirmation"] = judgment.confirmation.outcome.value
+            details[f"{judgment.key}_remeasured"] = (
+                ", ".join(str(score) for score in judgment.confirmation.remeasured) or None
+            )
+
+    summary = (
+        "Usual-range regression judgment: "
+        f"{regressed_count} regressed, {improved_count} improved, "
+        f"{len(judgments) - regressed_count - improved_count} within the usual range "
+        f"(of {len(judgments)} judged categories)."
+    )
+    # 다시 재서 취소한 의심은 경고문이 없다. 허용폭을 넘은 첫 측정이 왜 회귀가 아닌지를
+    # 근거가 스스로 설명하게 한다(확정된 회귀는 경고문이 같은 내용을 말한다).
+    cancelled_suspicions = [
+        describe_judgment(judgment)
+        for judgment in judgments
+        if judgment.confirmation is not None
+        and judgment.confirmation.outcome == ConfirmationOutcome.NOT_CONFIRMED
+    ]
 
     return AIDiagnosisEvidenceItem(
         id=REGRESSION_JUDGMENT_EVIDENCE_ID,
         kind=AIDiagnosisEvidenceKind.REGRESSION_JUDGMENT,
-        summary=(
-            "Usual-range regression judgment: "
-            f"{regressed_count} regressed, {improved_count} improved, "
-            f"{len(judgments) - regressed_count - improved_count} within the usual range "
-            f"(of {len(judgments)} judged categories)."
-        ),
+        summary=" ".join([summary, *cancelled_suspicions]),
         details=details,
     )
 

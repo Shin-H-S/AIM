@@ -521,6 +521,10 @@ def parse_stored_confirmation(
         remeasured.append(score)
 
     confirmed_outcome = ConfirmationOutcome(outcome)
+    # 확정도 취소도 다시 잰 값이 있어야 나온다. 값이 없어도 되는 것은 "확인 못 함"뿐이다.
+    if confirmed_outcome != ConfirmationOutcome.UNAVAILABLE and not remeasured:
+        return None
+
     expected_status = (
         RegressionStatus.WITHIN_USUAL_RANGE
         if confirmed_outcome == ConfirmationOutcome.NOT_CONFIRMED

@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -186,14 +187,15 @@ def create_scenario_run(
     return scenario_run
 
 
-def create_scenario_runs_for_check_run(
-    session: Session,
+def build_scenario_runs_for_check_run(
     *,
     project_id: UUID,
     check_run_id: UUID,
     requested_by_id: UUID,
+    scenarios: Sequence[TestScenario],
 ) -> list[ScenarioRun]:
-    scenario_runs = [
+    """검사에 묶인 시나리오 실행을 만든다. 세션에 올리거나 커밋하지는 않는다."""
+    return [
         ScenarioRun(
             project_id=project_id,
             scenario_id=scenario.id,
@@ -202,8 +204,23 @@ def create_scenario_runs_for_check_run(
             status=ScenarioRunStatus.QUEUED.value,
             trigger_source="check_run",
         )
-        for scenario in list_active_scenarios(session, project_id=project_id)
+        for scenario in scenarios
     ]
+
+
+def create_scenario_runs_for_check_run(
+    session: Session,
+    *,
+    project_id: UUID,
+    check_run_id: UUID,
+    requested_by_id: UUID,
+) -> list[ScenarioRun]:
+    scenario_runs = build_scenario_runs_for_check_run(
+        project_id=project_id,
+        check_run_id=check_run_id,
+        requested_by_id=requested_by_id,
+        scenarios=list_active_scenarios(session, project_id=project_id),
+    )
     session.add_all(scenario_runs)
     session.commit()
     for scenario_run in scenario_runs:

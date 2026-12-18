@@ -7,11 +7,22 @@
 판정 규칙의 상수(배수 4, 절사 10%, 7회 중앙값, 바닥값 5, 상한 30)를 바꾸면 이 테스트가
 그 대가를 숫자로 보여 준다. 횟수가 달라졌다면 테스트 숫자를 고치기 전에 그 변경이
 ADR 0003의 목표(거짓 회귀는 드물게, 분명한 하락은 그 자리에서)를 여전히 지키는지 본다.
+
+뒤쪽 테스트들은 ADR 0005(재측정으로 회귀 확정)의 보정이다. 의심된 측정을 최대 두 번 다시
+쟀을 때 회귀로 확정될 확률을, 재측정 값이 같은 수열에서 독립으로 나온다고 보고 난수 없이
+분수로 계산한다.
 """
 
+from collections import Counter
 from collections.abc import Sequence
+from fractions import Fraction
 
-from aim_api.services.regression_judgments import RegressionStatus, judge_category
+from aim_api.services.regression_judgments import (
+    RegressionStatus,
+    RemeasureDecision,
+    decide_remeasurement,
+    judge_category,
+)
 
 # 490개를 한 줄에 하나씩 늘어놓지 않도록 포매터를 잠시 끈다.
 # fmt: off
@@ -102,3 +113,135 @@ def test_sustained_seven_point_drop_is_caught_within_four_runs() -> None:
     assert caught_within_four / trials >= 0.80
     # ADR 0003의 규칙 그대로면 정확히 134회(88.7%)다.
     assert caught_within_four == 134
+
+
+def confirmation_probability(
+    history: Sequence[int],
+    first: int,
+    population: Sequence[int],
+) -> Fraction:
+    """재측정 값이 `population`에서 독립으로 나올 때 이 측정이 회귀로 확정될 확률.
+
+    재측정은 언제나 성공한다고 본다. 식을 따로 쓰지 않고 규칙 함수에 나올 수 있는 값을
+    전부 넣어 본다 — 한 번 재고 정해지지 않으면 한 번 더 잰다.
+    """
+
+    def decide(*attempts: int) -> RemeasureDecision:
+        return decide_remeasurement(history=history, first_score=first, attempts=attempts)
+
+    if decide() == RemeasureDecision.NOT_SUSPECTED:
+        return Fraction(0)
+
+    counts = Counter(population)
+    total = len(population)
+    probability = Fraction(0)
+    for first_again, first_count in counts.items():
+        after_one = decide(first_again)
+        if after_one == RemeasureDecision.CONFIRMED:
+            probability += Fraction(first_count, total)
+        elif after_one == RemeasureDecision.NEEDS_MORE:
+            probability += sum(
+                Fraction(first_count * second_count, total * total)
+                for second_again, second_count in counts.items()
+                if decide(first_again, second_again) == RemeasureDecision.CONFIRMED
+            )
+
+    return probability
+
+
+def expected_confirmed_detections(drop: int) -> tuple[Fraction, Fraction, int]:
+    """`count_detections`와 같은 시나리오에서, 재측정까지 거쳐 회귀로 확정되는 기대 횟수.
+
+    하락 뒤의 재측정 값은 수열 전체를 `drop`만큼 낮춘 것에서 나온다고 본다. 반환값은
+    (첫 회에 확정되는 기대 횟수, 4회 안에 한 번이라도 확정되는 기대 횟수, 시도 횟수)다.
+    """
+    lowered_population = tuple(score - drop for score in NO_DEPLOY_PERFORMANCE_SCORES)
+    confirmed_first = confirmed_within_four = Fraction(0)
+    trials = 0
+    for start in range(WARM_UP_RUNS, len(NO_DEPLOY_PERFORMANCE_SCORES) - 8, 3):
+        shifted = NO_DEPLOY_PERFORMANCE_SCORES[:start] + tuple(
+            score - drop for score in NO_DEPLOY_PERFORMANCE_SCORES[start:]
+        )
+        missed_every_run = Fraction(1)
+        for index in range(start, start + 4):
+            confirmed = confirmation_probability(
+                shifted[:index],
+                shifted[index],
+                lowered_population,
+            )
+            if index == start:
+                confirmed_first += confirmed
+            missed_every_run *= 1 - confirmed
+        confirmed_within_four += 1 - missed_every_run
+        trials += 1
+
+    return confirmed_first, confirmed_within_four, trials
+
+
+def stretched_scores(scale: float) -> tuple[int, ...]:
+    """픽스처를 중앙값 93에서 `scale`배로 늘인 수열 — 흔들림이 더 큰 사이트를 흉내 낸다."""
+    return tuple(
+        max(0, min(100, round(93 + scale * (score - 93)))) for score in NO_DEPLOY_PERFORMANCE_SCORES
+    )
+
+
+def expected_false_regressions_in_first_runs(series: Sequence[int]) -> tuple[Fraction, int]:
+    """새 프로젝트의 2~10번째 검사에서 회귀로 확정되는 기대 횟수와 판정 횟수.
+
+    수열을 7칸씩 옮겨 가며 10개짜리 창으로 끊고, 창 안의 앞선 값만 이력으로 삼는다.
+    """
+    expected = Fraction(0)
+    judged = 0
+    for start in range(0, len(series) - 29, 7):
+        window = series[start : start + 10]
+        for position in range(1, len(window)):
+            expected += confirmation_probability(window[:position], window[position], series)
+            judged += 1
+
+    return expected, judged
+
+
+def test_remeasuring_rarely_confirms_a_regression_on_an_unchanged_service() -> None:
+    judged_runs = range(WARM_UP_RUNS, len(NO_DEPLOY_PERFORMANCE_SCORES))
+    expected_false_regressions = sum(
+        confirmation_probability(
+            NO_DEPLOY_PERFORMANCE_SCORES[:index],
+            NO_DEPLOY_PERFORMANCE_SCORES[index],
+            NO_DEPLOY_PERFORMANCE_SCORES,
+        )
+        for index in judged_runs
+    )
+
+    assert expected_false_regressions / len(judged_runs) <= Fraction(1, 100)
+    # ADR 0005의 규칙 그대로면 의심 18회 가운데 2.92회(0.63%)가 회귀로 남는다.
+    assert expected_false_regressions == Fraction(350223, 120050)
+
+
+def test_sustained_ten_point_drop_is_still_caught_on_its_first_run() -> None:
+    confirmed_first, _, trials = expected_confirmed_detections(10)
+
+    assert trials == 151
+    assert confirmed_first / trials >= Fraction(90, 100)
+    # ADR 0005의 규칙 그대로면 140.51회(93.05%)다. 재측정 전에는 141회였다.
+    assert round(float(confirmed_first), 2) == 140.51
+
+
+def test_sustained_seven_point_drop_is_still_caught_within_four_runs() -> None:
+    _, confirmed_within_four, trials = expected_confirmed_detections(7)
+
+    assert confirmed_within_four / trials >= Fraction(78, 100)
+    # ADR 0005의 규칙 그대로면 121.85회(80.69%)다. 재측정 전에는 134회였다.
+    assert round(float(confirmed_within_four), 2) == 121.85
+
+
+def test_new_project_on_a_noisy_site_rarely_sees_a_false_regression() -> None:
+    # 성능 표준편차 5.8(시끄러움)과 13.2(매우 시끄러움)에 해당하는 수열.
+    noisy, noisy_judged = expected_false_regressions_in_first_runs(stretched_scores(2.5))
+    very_noisy, very_noisy_judged = expected_false_regressions_in_first_runs(stretched_scores(6.5))
+
+    assert noisy_judged == very_noisy_judged == 594
+    assert noisy / noisy_judged <= Fraction(3, 100)
+    assert very_noisy / very_noisy_judged <= Fraction(6, 100)
+    # ADR 0005의 규칙 그대로면 8.33회(1.40%), 22.46회(3.78%)다.
+    assert round(float(noisy), 2) == 8.33
+    assert round(float(very_noisy), 2) == 22.46

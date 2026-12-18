@@ -10,13 +10,19 @@ from typing import Any
 import pytest
 from aim_api.services.regression_judgments import (
     CategoryJudgment,
+    ConfirmationOutcome,
+    RegressionConfirmation,
     RegressionStatus,
+    RemeasureDecision,
     build_regression_breakdown,
+    decide_remeasurement,
     describe_judgment,
     format_tolerance,
     judge_categories,
     judge_category,
+    needs_remeasurement,
     read_regression_judgments,
+    read_remeasured_scores,
     usual_spread,
 )
 
@@ -299,3 +305,417 @@ def test_value_within_the_usual_range_is_described_as_such() -> None:
     assert describe_judgment(SPEC_JUDGMENTS[1]) == (
         "접근성 점수가 평소 수준(100점)의 평소 흔들림(±0점) 안에 있습니다."
     )
+
+
+# --- 재측정으로 회귀 확정 (ADR 0005) -------------------------------------------------
+#
+# 웹 성능의 첫 측정이 평소 범위 아래면(의심) 최대 두 번 다시 재고, 다시 재도 벗어날 때만
+# 회귀다. 아래 `attempts`는 재측정 시도를 잰 순서대로 적은 것이고 None은 실패한 재측정이다.
+
+NEW_PROJECT_HISTORY = [93]
+NINE_RUN_HISTORY = PERFORMANCE_HISTORY[:9]
+
+
+def confirmed(*remeasured: int) -> RegressionConfirmation:
+    return RegressionConfirmation(ConfirmationOutcome.CONFIRMED, remeasured)
+
+
+def cancelled(*remeasured: int) -> RegressionConfirmation:
+    return RegressionConfirmation(ConfirmationOutcome.NOT_CONFIRMED, remeasured)
+
+
+def unavailable(*remeasured: int) -> RegressionConfirmation:
+    return RegressionConfirmation(ConfirmationOutcome.UNAVAILABLE, remeasured)
+
+
+def judged_performance(
+    history: Sequence[int],
+    first: int,
+    attempts: Sequence[int | None],
+) -> CategoryJudgment:
+    judgments = judge_categories(
+        current_scores={"web_performance": first},
+        history_by_category={"web_performance": history},
+        performance_remeasurements=attempts,
+    )
+    assert len(judgments) == 1
+    return judgments[0]
+
+
+@pytest.mark.parametrize(
+    ("history", "first", "attempts", "status", "confirmation"),
+    [
+        (PERFORMANCE_HISTORY, 89, [], WITHIN, None),
+        (PERFORMANCE_HISTORY, 87, [86], REGRESSED, confirmed(86)),
+        (PERFORMANCE_HISTORY, 87, [92, 88], REGRESSED, confirmed(92, 88)),
+        (PERFORMANCE_HISTORY, 87, [92, 89], WITHIN, cancelled(92, 89)),
+        # 평소보다 높게 나온 재측정도 평소 범위로 센다.
+        (PERFORMANCE_HISTORY, 87, [99, 92], WITHIN, cancelled(99, 92)),
+        (PERFORMANCE_HISTORY, 87, [92, None], REGRESSED, unavailable(92)),
+        # 시간이 모자라 한 번도 다시 재지 못했다.
+        (PERFORMANCE_HISTORY, 87, [], REGRESSED, unavailable()),
+        (NEW_PROJECT_HISTORY, 87, [90], WITHIN, cancelled(90)),
+        (NEW_PROJECT_HISTORY, 87, [86, 91], WITHIN, cancelled(86, 91)),
+        (NEW_PROJECT_HISTORY, 87, [86, 85], REGRESSED, confirmed(86, 85)),
+        (NEW_PROJECT_HISTORY, 87, [86, None], REGRESSED, unavailable(86)),
+        # 이력 9개까지는 "세 번 모두" 벗어나야 회귀다.
+        (NINE_RUN_HISTORY, 87, [86, 91], WITHIN, cancelled(86, 91)),
+    ],
+)
+def test_remeasurement_spec_examples(
+    history: list[int],
+    first: int,
+    attempts: list[int | None],
+    status: RegressionStatus,
+    confirmation: RegressionConfirmation | None,
+) -> None:
+    judgment = judged_performance(history, first, attempts)
+
+    assert judgment.status == status
+    assert judgment.confirmation == confirmation
+    # 점수와 하락폭은 언제나 첫 측정 기준이다.
+    assert judgment.current == first
+    assert judgment.baseline == 93
+    assert judgment.delta == first - 93
+
+
+@pytest.mark.parametrize(
+    ("history", "first", "attempts", "decision"),
+    [
+        (PERFORMANCE_HISTORY, 89, [], RemeasureDecision.NOT_SUSPECTED),
+        (PERFORMANCE_HISTORY, 87, [], RemeasureDecision.NEEDS_MORE),
+        (PERFORMANCE_HISTORY, 87, [86], RemeasureDecision.CONFIRMED),
+        (PERFORMANCE_HISTORY, 87, [92], RemeasureDecision.NEEDS_MORE),
+        (PERFORMANCE_HISTORY, 87, [92, 89], RemeasureDecision.NOT_CONFIRMED),
+        (PERFORMANCE_HISTORY, 87, [92, 88], RemeasureDecision.CONFIRMED),
+        (NEW_PROJECT_HISTORY, 87, [90], RemeasureDecision.NOT_CONFIRMED),
+        (NEW_PROJECT_HISTORY, 87, [86], RemeasureDecision.NEEDS_MORE),
+        (NEW_PROJECT_HISTORY, 87, [86, 85], RemeasureDecision.CONFIRMED),
+        (NEW_PROJECT_HISTORY, 87, [86, 91], RemeasureDecision.NOT_CONFIRMED),
+        # 이력이 없거나(첫 검사) 첫 측정에 점수가 없으면 의심할 것이 없다.
+        ([], 87, [], RemeasureDecision.NOT_SUSPECTED),
+        (PERFORMANCE_HISTORY, None, [], RemeasureDecision.NOT_SUSPECTED),
+        # 평소보다 높게 나온 첫 측정은 다시 재지 않는다.
+        (PERFORMANCE_HISTORY, 99, [], RemeasureDecision.NOT_SUSPECTED),
+        # 실패한 시도도 두 번에 든다 — 세 번째 시도는 성공했어도 세지 않는다.
+        (PERFORMANCE_HISTORY, 87, [92, None, 86], RemeasureDecision.NEEDS_MORE),
+        (NEW_PROJECT_HISTORY, 87, [None, 86, 85], RemeasureDecision.NEEDS_MORE),
+    ],
+)
+def test_remeasurement_decision(
+    history: list[int],
+    first: int | None,
+    attempts: list[int | None],
+    decision: RemeasureDecision,
+) -> None:
+    assert decide_remeasurement(history=history, first_score=first, attempts=attempts) == decision
+
+
+def test_the_same_remeasurements_decide_differently_at_the_ten_run_boundary() -> None:
+    assert len(NINE_RUN_HISTORY) == 9
+    assert len(PERFORMANCE_HISTORY) == 10
+
+    # 9개: 또 벗어난 재측정 하나로는 정하지 못한다. 10개: 그 하나로 확정이다.
+    assert (
+        decide_remeasurement(history=NINE_RUN_HISTORY, first_score=87, attempts=[86])
+        == RemeasureDecision.NEEDS_MORE
+    )
+    assert (
+        decide_remeasurement(history=PERFORMANCE_HISTORY, first_score=87, attempts=[86])
+        == RemeasureDecision.CONFIRMED
+    )
+    # 9개: 평소 범위 재측정 하나로 취소다. 10개: 하나로는 정하지 못한다.
+    assert (
+        decide_remeasurement(history=NINE_RUN_HISTORY, first_score=87, attempts=[92])
+        == RemeasureDecision.NOT_CONFIRMED
+    )
+    assert (
+        decide_remeasurement(history=PERFORMANCE_HISTORY, first_score=87, attempts=[92])
+        == RemeasureDecision.NEEDS_MORE
+    )
+
+
+@pytest.mark.parametrize(
+    ("history", "attempts", "status", "confirmation"),
+    [
+        # 실패한 재측정은 시도 횟수에는 세지만 어느 쪽으로도 세지 않는다.
+        (PERFORMANCE_HISTORY, [None, 92], REGRESSED, unavailable(92)),
+        (PERFORMANCE_HISTORY, [None, 86], REGRESSED, confirmed(86)),
+        (PERFORMANCE_HISTORY, [None, None], REGRESSED, unavailable()),
+        (NEW_PROJECT_HISTORY, [None, 90], WITHIN, cancelled(90)),
+        (NEW_PROJECT_HISTORY, [None, 86], REGRESSED, unavailable(86)),
+        # 두 번을 넘는 시도는 세지 않는다.
+        (PERFORMANCE_HISTORY, [92, None, 86], REGRESSED, unavailable(92)),
+        (NEW_PROJECT_HISTORY, [86, None, 90], REGRESSED, unavailable(86)),
+    ],
+)
+def test_failed_remeasurements_count_as_attempts_but_not_as_evidence(
+    history: list[int],
+    attempts: list[int | None],
+    status: RegressionStatus,
+    confirmation: RegressionConfirmation,
+) -> None:
+    judgment = judged_performance(history, 87, attempts)
+
+    assert judgment.status == status
+    assert judgment.confirmation == confirmation
+
+
+def test_a_remeasurement_exactly_at_the_tolerance_is_within_the_usual_range() -> None:
+    # 허용폭 5(바닥값): 평소 93에서 5점 낮은 88은 평소 범위다.
+    assert judged_performance(NEW_PROJECT_HISTORY, 87, [88]).status == WITHIN
+    # 허용폭 4.88: 같은 88이 벗어난 값이다.
+    assert judged_performance(PERFORMANCE_HISTORY, 87, [88]).confirmation == (confirmed(88))
+
+
+@pytest.mark.parametrize(
+    ("history", "first", "attempts", "expected"),
+    [
+        (PERFORMANCE_HISTORY, 89, [], False),
+        (PERFORMANCE_HISTORY, 87, [], True),
+        # 이력 10개 이상: 또 벗어나면 그 자리에서 확정 — 한 번만 더 잰다.
+        (PERFORMANCE_HISTORY, 87, [86], False),
+        (PERFORMANCE_HISTORY, 87, [92], True),
+        (PERFORMANCE_HISTORY, 87, [92, 89], False),
+        # 이력 10개 미만: 평소 범위면 그 자리에서 취소 — 한 번만 더 잰다.
+        (NEW_PROJECT_HISTORY, 87, [90], False),
+        (NEW_PROJECT_HISTORY, 87, [86], True),
+        (NEW_PROJECT_HISTORY, 87, [86, 85], False),
+        # 실패한 재측정도 시도로 센다 — 두 번을 넘겨 재지 않는다.
+        (PERFORMANCE_HISTORY, 87, [None], True),
+        (PERFORMANCE_HISTORY, 87, [None, None], False),
+        (PERFORMANCE_HISTORY, 87, [92, None], False),
+        ([], 87, [], False),
+        (PERFORMANCE_HISTORY, None, [], False),
+    ],
+)
+def test_another_remeasurement_is_needed_only_while_undecided(
+    history: list[int],
+    first: int | None,
+    attempts: list[int | None],
+    expected: bool,
+) -> None:
+    assert needs_remeasurement(history=history, first_score=first, attempts=attempts) is expected
+
+
+def test_judging_again_with_a_different_history_uses_the_new_usual_range() -> None:
+    # 워커가 볼 때는 이력이 1개라 재측정 한 번(90점)으로 취소했다.
+    assert judged_performance(NEW_PROJECT_HISTORY, 87, [90]).status == WITHIN
+
+    # 다시 채점할 때 이력이 10개가 됐다면 평소 범위 한 번으로는 모자라다 — 확인 못 함.
+    judgment = judged_performance(PERFORMANCE_HISTORY, 87, [90])
+    assert judgment.status == REGRESSED
+    assert judgment.confirmation == unavailable(90)
+
+    # 다시 채점할 때 첫 측정이 의심이 아니게 됐으면 재측정 값은 쓰지 않는다.
+    lower_history = [88, 87, 88, 86, 88, 87, 88, 87, 88, 87]
+    judgment = judged_performance(lower_history, 87, [70, 70])
+    assert judgment.status == WITHIN
+    assert judgment.confirmation is None
+
+
+def test_only_web_performance_is_confirmed_by_remeasuring() -> None:
+    judgments = judge_categories(
+        current_scores={"accessibility": 80, "web_performance": 99},
+        history_by_category={"accessibility": [100], "web_performance": PERFORMANCE_HISTORY},
+        performance_remeasurements=[92, 89],
+    )
+
+    by_key = {judgment.key: judgment for judgment in judgments}
+    assert by_key["accessibility"].status == REGRESSED
+    assert by_key["accessibility"].confirmation is None
+    # 개선으로 판정된 웹 성능은 다시 확인하지 않는다.
+    assert by_key["web_performance"].status == IMPROVED
+    assert by_key["web_performance"].confirmation is None
+
+
+def test_suspected_performance_without_remeasurements_stays_regressed() -> None:
+    judgments = judge_categories(
+        current_scores={"web_performance": 87},
+        history_by_category={"web_performance": PERFORMANCE_HISTORY},
+    )
+
+    assert judgments[0].status == REGRESSED
+    assert judgments[0].confirmation == unavailable()
+
+
+@pytest.mark.parametrize(
+    ("stored", "attempts"),
+    [
+        (None, []),
+        ([], []),
+        ([{"performance_score": 92}, {"performance_score": 89}], [92, 89]),
+        # 실패한 재측정은 점수가 없다.
+        ([{"performance_score": None, "failure_reason": "Lighthouse scan timed out."}], [None]),
+        ([{"performance_score": 92}, {"failure_reason": "Lighthouse CLI failed."}], [92, None]),
+        # 점수로 읽을 수 없는 값은 실패한 재측정으로 센다.
+        ([{"performance_score": "92"}, {"performance_score": True}], [None, None]),
+        ([{"performance_score": 101}, {"performance_score": -1}], [None, None]),
+        ([{"performance_score": 92.5}, "92"], [None, None]),
+        ("92, 89", []),
+        ({"performance_score": 92}, []),
+    ],
+)
+def test_stored_remeasurements_are_read_as_attempts(
+    stored: object,
+    attempts: list[int | None],
+) -> None:
+    assert read_remeasured_scores(stored) == attempts
+
+
+CANCELLED_JUDGMENT = CategoryJudgment(
+    key="web_performance",
+    status=WITHIN,
+    current=87,
+    baseline=93,
+    delta=-6,
+    tolerance=4.88,
+    history_count=10,
+    confirmation=cancelled(92, 89),
+)
+
+CANCELLED_ENTRY: dict[str, Any] = {
+    "key": "web_performance",
+    "status": "within_usual_range",
+    "current": 87,
+    "baseline": 93,
+    "delta": -6,
+    "tolerance": 4.88,
+    "history_count": 10,
+    "confirmation": {"outcome": "not_confirmed", "remeasured": [92, 89]},
+}
+
+
+def test_confirmation_is_stored_only_on_the_suspected_category() -> None:
+    block = build_regression_breakdown([CANCELLED_JUDGMENT, SPEC_JUDGMENTS[1]])
+
+    assert block["categories"][0] == CANCELLED_ENTRY
+    assert "confirmation" not in block["categories"][1]
+
+
+def test_stored_confirmation_is_read_back() -> None:
+    judgments = [
+        CANCELLED_JUDGMENT,
+        judged_performance(PERFORMANCE_HISTORY, 87, [86]),
+        judged_performance(PERFORMANCE_HISTORY, 87, []),
+    ]
+    for judgment in judgments:
+        breakdown = {"version": 2, "regression": build_regression_breakdown([judgment])}
+
+        assert read_regression_judgments(breakdown) == [judgment]
+
+
+@pytest.mark.parametrize(
+    "confirmation",
+    [
+        None,
+        "not_confirmed",
+        ["not_confirmed", 92, 89],
+        {"remeasured": [92, 89]},
+        {"outcome": "not_confirmed"},
+        {"outcome": "maybe", "remeasured": [92, 89]},
+        {"outcome": "not_confirmed", "remeasured": "92, 89"},
+        {"outcome": "not_confirmed", "remeasured": [92.5]},
+        {"outcome": "not_confirmed", "remeasured": ["92"]},
+        {"outcome": "not_confirmed", "remeasured": [True]},
+        {"outcome": "not_confirmed", "remeasured": [101]},
+        {"outcome": "not_confirmed", "remeasured": [-1]},
+        # 재측정은 두 번까지다.
+        {"outcome": "not_confirmed", "remeasured": [92, 89, 90]},
+        # 판정(평소 범위)과 어긋나는 확인 결과.
+        {"outcome": "confirmed", "remeasured": [86]},
+        {"outcome": "unavailable", "remeasured": []},
+    ],
+)
+def test_unreadable_confirmation_is_dropped_but_the_judgment_is_still_read(
+    confirmation: object,
+) -> None:
+    entry = dict(CANCELLED_ENTRY, confirmation=confirmation)
+    breakdown = {"regression": {"rule": "usual-range-v1", "categories": [entry]}}
+
+    judgments = read_regression_judgments(breakdown)
+
+    assert judgments is not None
+    assert judgments[0].status == WITHIN
+    assert judgments[0].confirmation is None
+
+
+def test_a_cancelled_confirmation_on_a_regressed_judgment_is_dropped() -> None:
+    entry = dict(CANCELLED_ENTRY, status="regressed")
+    breakdown = {"regression": {"rule": "usual-range-v1", "categories": [entry]}}
+
+    judgments = read_regression_judgments(breakdown)
+
+    assert judgments is not None
+    assert judgments[0].status == REGRESSED
+    assert judgments[0].confirmation is None
+
+
+REGRESSED_SENTENCE = "웹 성능 점수가 평소 수준(93점)보다 6점 낮습니다 — 평소 흔들림"
+CANCELLED_SENTENCE = "웹 성능의 첫 측정(87점)은 평소 수준(93점)보다 6점 낮았지만, 바로 다시 잰"
+SHORT_HISTORY_NOTE = " 검사 이력이 10회가 되기 전에는 세 번 모두 벗어나야 회귀로 봅니다."
+
+
+@pytest.mark.parametrize(
+    ("history", "attempts", "sentence"),
+    [
+        (
+            PERFORMANCE_HISTORY,
+            [92, 89],
+            f"{CANCELLED_SENTENCE} 두 번(92점, 89점)이 모두 평소 흔들림(±4.8점) 안이라 "
+            "회귀로 보지 않습니다.",
+        ),
+        (
+            NEW_PROJECT_HISTORY,
+            [86, 91],
+            f"{CANCELLED_SENTENCE} 두 번(86점, 91점) 중 91점이 평소 흔들림(±5점) 안이라 "
+            f"회귀로 보지 않습니다.{SHORT_HISTORY_NOTE}",
+        ),
+        (
+            NEW_PROJECT_HISTORY,
+            [90],
+            f"{CANCELLED_SENTENCE} 값(90점)이 평소 흔들림(±5점) 안이라 "
+            f"회귀로 보지 않습니다.{SHORT_HISTORY_NOTE}",
+        ),
+        (
+            PERFORMANCE_HISTORY,
+            [86],
+            f"{REGRESSED_SENTENCE}(±4.8점) 밖이고, 바로 다시 잰 값(86점)도 밖이었습니다.",
+        ),
+        (
+            PERFORMANCE_HISTORY,
+            [92, 88],
+            f"{REGRESSED_SENTENCE}(±4.8점) 밖이고, 바로 다시 잰 두 번(92점, 88점) 중 "
+            "88점도 밖이었습니다.",
+        ),
+        (
+            NEW_PROJECT_HISTORY,
+            [86, 85],
+            f"{REGRESSED_SENTENCE}(±5점) 밖이고, 바로 다시 잰 두 번(86점, 85점)도 모두 "
+            "밖이었습니다.",
+        ),
+        (
+            PERFORMANCE_HISTORY,
+            [],
+            f"{REGRESSED_SENTENCE}(±4.8점) 밖입니다. 다시 재서 확인하지는 못했습니다.",
+        ),
+        (
+            PERFORMANCE_HISTORY,
+            [92, None],
+            f"{REGRESSED_SENTENCE}(±4.8점) 밖입니다. 바로 다시 잰 값(92점)은 평소 범위 "
+            "안이었지만, 한 번 더 재지 못해 확인하지 못했습니다.",
+        ),
+        (
+            NEW_PROJECT_HISTORY,
+            [86, None],
+            f"{REGRESSED_SENTENCE}(±5점) 밖입니다. 바로 다시 잰 값(86점)도 밖이었지만, "
+            "한 번 더 재지 못해 확인하지 못했습니다.",
+        ),
+    ],
+)
+def test_the_sentence_says_what_each_remeasurement_showed(
+    history: list[int],
+    attempts: list[int | None],
+    sentence: str,
+) -> None:
+    assert describe_judgment(judged_performance(history, 87, attempts)) == sentence

@@ -8,6 +8,7 @@ from aim_api.models.project import Project
 from aim_api.models.scenario import ScenarioRun, ScenarioRunStatus, TestScenario, TestStep
 from aim_api.models.user import User
 from aim_api.services import scan_queue
+from aim_api.services import scenarios as scenario_service
 from aim_api.services.scan_queue import SCHEDULE_CHECK_RUNS_TASK_NAME
 from aim_api.services.scan_scheduling import SCHEDULED_TRIGGER_SOURCE
 from aim_worker import tasks
@@ -268,6 +269,31 @@ def test_schedule_due_check_runs_leaves_scenarios_out_without_opt_in(
     assert result["scheduled_count"] == 1
     assert len(scheduled_check_run_queue) == 1
     assert list_scenario_runs(session) == []
+    assert scheduled_scenario_run_queue == []
+
+
+def test_schedule_due_check_runs_leaves_no_check_behind_when_scenario_runs_cannot_be_built(
+    session: Session,
+    scheduled_check_run_queue: list[str],
+    scheduled_scenario_run_queue: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = create_project(session, scheduled_scenarios_enabled=True)
+    create_scenario(session, project=project)
+
+    def failing_build(**_: object) -> list[ScenarioRun]:
+        raise RuntimeError("scenario runs could not be built")
+
+    monkeypatch.setattr(scenario_service, "build_scenario_runs_for_check_run", failing_build)
+
+    with pytest.raises(RuntimeError, match="could not be built"):
+        tasks.schedule_due_check_runs.run()
+
+    # 스케줄러의 잠금은 나가면서 커밋한다. 만들다 만 검사가 그때 저장되면 큐에 들어가지 못한
+    # 채 활성으로 남아 이 프로젝트의 정기 검사를 계속 막는다.
+    assert list_check_runs(session) == []
+    assert list_scenario_runs(session) == []
+    assert scheduled_check_run_queue == []
     assert scheduled_scenario_run_queue == []
 
 

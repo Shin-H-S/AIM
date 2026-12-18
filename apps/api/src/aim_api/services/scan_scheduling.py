@@ -228,16 +228,22 @@ def create_scheduled_check_run(
         trigger_source=SCHEDULED_TRIGGER_SOURCE,
     )
     session.add(check_run)
-    if scenarios:
-        session.flush()
-        session.add_all(
-            scenario_service.build_scenario_runs_for_check_run(
-                project_id=project.id,
-                check_run_id=check_run.id,
-                requested_by_id=project.owner_id,
-                scenarios=scenarios,
+    try:
+        if scenarios:
+            session.flush()
+            session.add_all(
+                scenario_service.build_scenario_runs_for_check_run(
+                    project_id=project.id,
+                    check_run_id=check_run.id,
+                    requested_by_id=project.owner_id,
+                    scenarios=scenarios,
+                )
             )
-        )
-    session.commit()
+        session.commit()
+    except Exception:
+        # 만들다 만 검사를 세션에 두지 않는다. 부르는 쪽(스케줄러 잠금)은 나가면서 커밋하므로,
+        # 여기서 버리지 않으면 시나리오 실행 없는 검사만 저장된다.
+        session.rollback()
+        raise
     session.refresh(check_run)
     return check_run

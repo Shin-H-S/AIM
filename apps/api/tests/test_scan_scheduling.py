@@ -415,7 +415,8 @@ def test_scheduled_check_run_is_not_left_behind_when_its_scenario_runs_cannot_be
 
     with pytest.raises(RuntimeError, match="could not be built"):
         scan_scheduling.create_scheduled_check_run(session, project=project, now=NOW)
-    session.rollback()
+    # 스케줄러의 잠금은 나가면서 커밋한다. 그 커밋이 만들다 만 검사를 저장하면 안 된다.
+    session.commit()
 
     # 큐에 들어가지 못한 검사가 활성으로 남으면 이 프로젝트의 다음 정기 검사를 계속 막는다.
     assert list(session.scalars(select(CheckRun))) == []

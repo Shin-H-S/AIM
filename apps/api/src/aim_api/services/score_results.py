@@ -28,9 +28,11 @@ from aim_api.services.regression_judgments import (
     build_regression_breakdown,
     judge_categories,
     load_category_history,
+    read_remeasured_scores,
 )
 
-SCORING_VERSION = "2026-12-04.usual-range-v1"
+# 컬럼 길이는 32자다.
+SCORING_VERSION = "2026-12-18.remeasure-v1"
 # 2: 평소 대비 회귀 판정(`regression` 블록)이 추가됐다. 1에는 그 블록이 없다.
 SCORE_BREAKDOWN_VERSION = 2
 
@@ -163,6 +165,10 @@ def calculate_score(
     regression_judgments = judge_categories(
         current_scores=judged_scores,
         history_by_category=category_history,
+        # 웹 성능의 점수는 첫 측정 그대로고, 다시 잰 값은 회귀로 볼지 정하는 데만 쓴다.
+        performance_remeasurements=read_remeasured_scores(
+            lighthouse_result.performance_remeasurements if lighthouse_result is not None else None
+        ),
     )
     regression_stability_score, regression_reasons = regression_stability_score_with_reasons(
         judgments=regression_judgments,

@@ -193,6 +193,10 @@ class LighthouseResult(Base):
     cumulative_layout_shift: Mapped[float | None] = mapped_column(Float)
     total_blocking_time_ms: Mapped[int | None] = mapped_column(Integer)
     top_audits: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
+    # 웹 성능이 평소 범위 아래로 나와 그 자리에서 다시 잰 측정들(잰 순서, 최대 두 번).
+    # 위의 점수 컬럼들은 언제나 첫 측정이고, 이 값은 회귀로 볼지 정하는 데만 쓴다.
+    # NULL은 다시 재지 않은 검사다. docs/decisions/0005-confirm-regression-by-remeasuring.md
+    performance_remeasurements: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
     raw_json_artifact_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("artifacts.id", ondelete="SET NULL"),

@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from typing import Any
 from uuid import uuid4
 
 from aim_api.models.check_run import CheckRun, CheckRunStatus
@@ -168,3 +169,97 @@ def test_record_lighthouse_result_updates_existing_result(session: Session) -> N
     assert second_result.top_audits is None
     assert second_result.raw_json_artifact_id is None
     assert second_result.failure_reason == "Lighthouse CLI failed."
+
+
+REMEASUREMENTS = [
+    {
+        "performance_score": 92,
+        "largest_contentful_paint_ms": 1800,
+        "total_blocking_time_ms": 120,
+        "cumulative_layout_shift": 0.01,
+        "failure_reason": None,
+        "measured_at": "2026-12-18T03:00:13+00:00",
+    },
+    {
+        "performance_score": None,
+        "largest_contentful_paint_ms": None,
+        "total_blocking_time_ms": None,
+        "cumulative_layout_shift": None,
+        "failure_reason": "Lighthouse scan timed out.",
+        "measured_at": "2026-12-18T03:00:58+00:00",
+    },
+]
+
+
+def record_successful_lighthouse_result(
+    session: Session,
+    *,
+    check_run: CheckRun,
+    performance_score: int,
+    **overrides: Any,
+) -> LighthouseResult:
+    return scanner_results.record_lighthouse_result(
+        session,
+        check_run_id=check_run.id,
+        service_url="https://example.com",
+        is_successful=True,
+        performance_score=performance_score,
+        accessibility_score=95,
+        seo_score=88,
+        best_practices_score=92,
+        largest_contentful_paint_ms=1200,
+        cumulative_layout_shift=0.02,
+        total_blocking_time_ms=30,
+        raw_json_artifact_id=None,
+        failure_reason=None,
+        **overrides,
+    )
+
+
+def test_record_lighthouse_result_keeps_the_first_measurement_beside_the_remeasurements(
+    session: Session,
+) -> None:
+    check_run = create_check_run(session)
+
+    record_successful_lighthouse_result(
+        session,
+        check_run=check_run,
+        performance_score=87,
+        performance_remeasurements=REMEASUREMENTS,
+    )
+
+    session.expire_all()
+    stored = session.scalars(select(LighthouseResult)).one()
+    # 점수 컬럼은 첫 측정 그대로고, 재측정은 따로 남는다.
+    assert stored.performance_score == 87
+    assert stored.largest_contentful_paint_ms == 1200
+    assert stored.performance_remeasurements == REMEASUREMENTS
+
+
+def test_lighthouse_result_without_remeasurements_stores_none(session: Session) -> None:
+    check_run = create_check_run(session)
+
+    record_successful_lighthouse_result(session, check_run=check_run, performance_score=93)
+
+    session.expire_all()
+    assert session.scalars(select(LighthouseResult)).one().performance_remeasurements is None
+
+
+def test_recording_again_does_not_keep_remeasurements_of_an_earlier_attempt(
+    session: Session,
+) -> None:
+    check_run = create_check_run(session)
+    record_successful_lighthouse_result(
+        session,
+        check_run=check_run,
+        performance_score=87,
+        performance_remeasurements=REMEASUREMENTS,
+    )
+
+    # 작업이 재시도돼 이번에는 다시 재지 않았다 — 이전 시도의 재측정이 새 첫 측정과 섞이면 안 된다.
+    record_successful_lighthouse_result(session, check_run=check_run, performance_score=93)
+
+    session.expire_all()
+    stored = session.scalars(select(LighthouseResult)).one()
+    assert stored.performance_score == 93
+    assert stored.performance_remeasurements is None

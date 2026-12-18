@@ -698,3 +698,36 @@ def test_project_scheduled_scans_default_off_and_toggle(client: TestClient) -> N
 
     assert disable_response.status_code == 200
     assert disable_response.json()["scheduled_scans_enabled"] is False
+
+
+def test_project_scheduled_scenarios_default_off_and_toggle(client: TestClient) -> None:
+    headers = authenticated_headers(client)
+    created = create_project(client, headers=headers)
+
+    assert created["scheduled_scenarios_enabled"] is False
+
+    enable_response = client.patch(
+        f"/projects/{created['id']}",
+        json={"scheduled_scenarios_enabled": True},
+        headers=headers,
+    )
+
+    assert enable_response.status_code == 200
+    assert enable_response.json()["scheduled_scenarios_enabled"] is True
+    # 시나리오 포함을 켜도 정기 검사 자체는 켜지지 않는다 — 두 설정은 따로다.
+    assert enable_response.json()["scheduled_scans_enabled"] is False
+
+    disable_response = client.patch(
+        f"/projects/{created['id']}",
+        json={"scheduled_scenarios_enabled": False},
+        headers=headers,
+    )
+
+    assert disable_response.status_code == 200
+    assert disable_response.json()["scheduled_scenarios_enabled"] is False
+
+
+def test_project_can_be_created_with_scheduled_scenarios_enabled(client: TestClient) -> None:
+    created = create_project(client, scheduled_scenarios_enabled=True)
+
+    assert created["scheduled_scenarios_enabled"] is True

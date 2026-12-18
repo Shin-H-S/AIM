@@ -53,6 +53,7 @@ def create_project(session: Session, *, owner_id: UUID, payload: ProjectCreate) 
         scoring_preset=payload.scoring_preset.value,
         scan_interval_minutes=payload.scan_interval_minutes,
         scheduled_scans_enabled=payload.scheduled_scans_enabled,
+        scheduled_scenarios_enabled=payload.scheduled_scenarios_enabled,
         response_time_threshold_ms=payload.response_time_threshold_ms,
         quality_score_threshold=payload.quality_score_threshold,
         alert_email_enabled=payload.alert_email_enabled,
@@ -153,6 +154,11 @@ def update_project(
         project.scan_interval_minutes = payload.scan_interval_minutes
     if "scheduled_scans_enabled" in updated_fields and payload.scheduled_scans_enabled is not None:
         project.scheduled_scans_enabled = payload.scheduled_scans_enabled
+    if (
+        "scheduled_scenarios_enabled" in updated_fields
+        and payload.scheduled_scenarios_enabled is not None
+    ):
+        project.scheduled_scenarios_enabled = payload.scheduled_scenarios_enabled
     if (
         "response_time_threshold_ms" in updated_fields
         and payload.response_time_threshold_ms is not None

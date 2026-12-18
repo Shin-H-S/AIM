@@ -21,8 +21,9 @@ from aim_api.models.alert import (
 from aim_api.models.check_run import CheckRun, CheckRunStatus
 from aim_api.models.project import Project
 from aim_api.models.scanner_result import AvailabilityResult, LighthouseResult, ScoreResult
-from aim_api.models.scenario import ScenarioRun, ScenarioRunStatus
+from aim_api.models.scenario import ScenarioRun, ScenarioRunStatus, TestScenario
 from aim_api.models.user import User
+from aim_api.services import score_results as score_result_service
 
 
 @dataclass(frozen=True)
@@ -102,6 +103,17 @@ def sync_incidents_for_check_run(
 
     for incident in open_incidents:
         if incident.trigger_type in active_triggers_by_type:
+            continue
+        if (
+            incident.trigger_type == IncidentTriggerType.CRITICAL_SCENARIO_FAILURE.value
+            and has_standing_scenario_failure(
+                session,
+                project_id=project.id,
+                check_run_id=check_run.id,
+            )
+        ):
+            # 이번 검사는 시나리오를 돌리지 않았고, 마지막 결과는 여전히 실패다.
+            # 복구를 본 적이 없으니 닫지 않는다.
             continue
 
         incident.status = IncidentStatus.RESOLVED.value
@@ -319,6 +331,45 @@ def get_failed_linked_scenario_run(
         .order_by(ScenarioRun.finished_at.desc(), ScenarioRun.id.desc())
         .limit(1)
     )
+
+
+def has_standing_scenario_failure(
+    session: Session,
+    *,
+    project_id: UUID,
+    check_run_id: UUID,
+) -> bool:
+    """이번 검사의 점수가 쓰는 시나리오 결과에, 지금도 켜져 있는 시나리오의 실패가 남아 있는가.
+
+    시나리오를 돌리지 않은 검사(정기 검사의 기본)는 점수를 매길 때 시나리오별 마지막
+    결과를 다시 쓴다. 그 결과가 실패인 채라면 이 검사는 복구를 본 적이 없다 — 그런데도
+    인시던트를 닫으면 점수는 위험인데 복구 알림이 나간다.
+
+    점수와 같은 근거를 읽으므로, 그사이 시나리오를 따로 돌려 통과했거나 시나리오를
+    지웠다면 실패가 남아 있지 않아 닫힌다. 꺼 둔 시나리오의 실패는 세지 않는다 —
+    어떤 검사도 그 시나리오를 다시 돌리지 않으니, 붙들고 있으면 영영 닫히지 않는다.
+    """
+    failed_scenario_ids = {
+        scenario_run.scenario_id
+        for scenario_run in score_result_service.list_latest_terminal_scenario_runs(
+            session,
+            project_id=project_id,
+            check_run_id=check_run_id,
+        )
+        if scenario_run.status == ScenarioRunStatus.FAILED.value
+    }
+    if not failed_scenario_ids:
+        return False
+
+    active_failed_scenario_id = session.scalar(
+        select(TestScenario.id)
+        .where(
+            TestScenario.id.in_(failed_scenario_ids),
+            TestScenario.is_active.is_(True),
+        )
+        .limit(1)
+    )
+    return active_failed_scenario_id is not None
 
 
 def list_open_incidents(session: Session, *, project_id: UUID) -> list[Incident]:

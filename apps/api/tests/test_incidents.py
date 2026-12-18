@@ -595,3 +595,307 @@ def test_sync_incidents_detects_failed_linked_scenario(session: Session) -> None
     assert incident.trigger_type == IncidentTriggerType.CRITICAL_SCENARIO_FAILURE.value
     assert incident.evidence_json["scenario_run_id"] == str(scenario_run.id)
     assert session.scalars(select(Alert)).one().alert_type == AlertType.INCIDENT_OPENED.value
+
+
+FAILED_AT = datetime(2026, 7, 1, 1, tzinfo=UTC)
+NEXT_CHECK_AT = datetime(2026, 7, 1, 7, tzinfo=UTC)
+
+
+def create_scenario(session: Session, *, project: Project) -> TestScenario:
+    scenario = TestScenario(
+        project_id=project.id,
+        name="Login flow",
+        description=None,
+        is_active=True,
+    )
+    session.add(scenario)
+    session.commit()
+    session.refresh(scenario)
+    return scenario
+
+
+def create_scenario_run(
+    session: Session,
+    *,
+    project: Project,
+    scenario: TestScenario,
+    requested_by_id: UUID,
+    status: ScenarioRunStatus,
+    ran_at: datetime,
+    check_run: CheckRun | None = None,
+) -> ScenarioRun:
+    scenario_run = ScenarioRun(
+        project_id=project.id,
+        scenario_id=scenario.id,
+        check_run_id=check_run.id if check_run is not None else None,
+        requested_by_id=requested_by_id,
+        status=status.value,
+        trigger_source="check_run" if check_run is not None else "manual",
+        failure_reason=(
+            "Expected dashboard element was not found."
+            if status == ScenarioRunStatus.FAILED
+            else None
+        ),
+        started_at=ran_at,
+        finished_at=ran_at,
+        created_at=ran_at,
+    )
+    session.add(scenario_run)
+    session.commit()
+    session.refresh(scenario_run)
+    return scenario_run
+
+
+def sync_available_check_run(
+    session: Session,
+    *,
+    project: Project,
+    check_run: CheckRun,
+) -> tuple[incidents.IncidentSyncResult, ScoreResult]:
+    availability_result, score_result = record_score_for_availability(
+        session,
+        project=project,
+        check_run=check_run,
+        is_available=True,
+        status_code=200,
+        response_time_ms=200,
+    )
+    sync_result = incidents.sync_incidents_for_check_run(
+        session,
+        check_run=check_run,
+        project=project,
+        availability_result=availability_result,
+        lighthouse_result=None,
+        score_result=score_result,
+    )
+    return sync_result, score_result
+
+
+def open_scenario_failure_incident(session: Session) -> tuple[User, Project, TestScenario]:
+    """시나리오가 실패한 검사를 하나 만들어 시나리오 실패 인시던트를 연다."""
+    user, project = create_project(session)
+    scenario = create_scenario(session, project=project)
+    failed_check_run = create_check_run(
+        session,
+        project=project,
+        requested_by_id=user.id,
+        status=CheckRunStatus.COMPLETED,
+        created_at=FAILED_AT,
+    )
+    create_scenario_run(
+        session,
+        project=project,
+        scenario=scenario,
+        requested_by_id=user.id,
+        status=ScenarioRunStatus.FAILED,
+        ran_at=FAILED_AT,
+        check_run=failed_check_run,
+    )
+    sync_available_check_run(session, project=project, check_run=failed_check_run)
+    incident = session.scalars(select(Incident)).one()
+    assert incident.trigger_type == IncidentTriggerType.CRITICAL_SCENARIO_FAILURE.value
+    assert incident.status == IncidentStatus.OPEN.value
+    return user, project, scenario
+
+
+def create_check_run_without_scenarios(
+    session: Session,
+    *,
+    project: Project,
+    requested_by_id: UUID,
+) -> CheckRun:
+    return create_check_run(
+        session,
+        project=project,
+        requested_by_id=requested_by_id,
+        status=CheckRunStatus.COMPLETED,
+        created_at=NEXT_CHECK_AT,
+    )
+
+
+def alert_types(session: Session) -> list[str]:
+    alerts = session.scalars(select(Alert).order_by(Alert.created_at.asc(), Alert.id.asc())).all()
+    return [alert.alert_type for alert in alerts]
+
+
+def test_check_without_scenarios_keeps_scenario_incident_open_while_failure_stands(
+    session: Session,
+) -> None:
+    user, project, _ = open_scenario_failure_incident(session)
+    check_run = create_check_run_without_scenarios(
+        session,
+        project=project,
+        requested_by_id=user.id,
+    )
+
+    result, score_result = sync_available_check_run(session, project=project, check_run=check_run)
+
+    # 이 검사는 시나리오를 돌리지 않았다. 점수는 마지막 실패 결과를 다시 써서 여전히
+    # 위험인데, 그 검사가 인시던트를 '복구'로 닫으면 안 된다.
+    assert score_result.deployment_risk == "RISK"
+    assert result.resolved_incidents == []
+    incident = session.scalars(select(Incident)).one()
+    assert incident.status == IncidentStatus.OPEN.value
+    assert incident.resolved_check_run_id is None
+    assert alert_types(session) == [AlertType.INCIDENT_OPENED.value]
+
+
+def test_check_without_scenarios_resolves_scenario_incident_after_the_scenario_passed(
+    session: Session,
+) -> None:
+    user, project, scenario = open_scenario_failure_incident(session)
+    # 고친 뒤 그 시나리오만 따로 돌려 통과했다(검사에 묶이지 않은 실행).
+    create_scenario_run(
+        session,
+        project=project,
+        scenario=scenario,
+        requested_by_id=user.id,
+        status=ScenarioRunStatus.COMPLETED,
+        ran_at=datetime(2026, 7, 1, 3, tzinfo=UTC),
+    )
+    check_run = create_check_run_without_scenarios(
+        session,
+        project=project,
+        requested_by_id=user.id,
+    )
+
+    result, score_result = sync_available_check_run(session, project=project, check_run=check_run)
+
+    assert score_result.deployment_risk == "STABLE"
+    assert len(result.resolved_incidents) == 1
+    incident = session.scalars(select(Incident)).one()
+    assert incident.status == IncidentStatus.RESOLVED.value
+    assert incident.resolved_check_run_id == check_run.id
+    assert alert_types(session) == [
+        AlertType.INCIDENT_OPENED.value,
+        AlertType.INCIDENT_RECOVERED.value,
+    ]
+
+
+def test_check_without_scenarios_resolves_scenario_incident_after_scenario_is_deactivated(
+    session: Session,
+) -> None:
+    user, project, scenario = open_scenario_failure_incident(session)
+    scenario.is_active = False
+    session.commit()
+    check_run = create_check_run_without_scenarios(
+        session,
+        project=project,
+        requested_by_id=user.id,
+    )
+
+    result, _ = sync_available_check_run(session, project=project, check_run=check_run)
+
+    # 꺼 둔 시나리오는 어떤 검사도 다시 돌리지 않는다. 그 실패를 붙들고 있으면
+    # 인시던트가 영영 닫히지 않는다.
+    assert len(result.resolved_incidents) == 1
+    assert session.scalars(select(Incident)).one().status == IncidentStatus.RESOLVED.value
+
+
+def test_check_without_scenarios_resolves_scenario_incident_after_scenario_is_deleted(
+    session: Session,
+) -> None:
+    user, project, scenario = open_scenario_failure_incident(session)
+    session.delete(scenario)
+    session.commit()
+    session.expire_all()
+    check_run = create_check_run_without_scenarios(
+        session,
+        project=project,
+        requested_by_id=user.id,
+    )
+
+    result, _ = sync_available_check_run(session, project=project, check_run=check_run)
+
+    assert len(result.resolved_incidents) == 1
+    assert session.scalars(select(Incident)).one().status == IncidentStatus.RESOLVED.value
+
+
+def test_check_with_passing_linked_scenario_resolves_scenario_incident(session: Session) -> None:
+    user, project, scenario = open_scenario_failure_incident(session)
+    check_run = create_check_run_without_scenarios(
+        session,
+        project=project,
+        requested_by_id=user.id,
+    )
+    create_scenario_run(
+        session,
+        project=project,
+        scenario=scenario,
+        requested_by_id=user.id,
+        status=ScenarioRunStatus.COMPLETED,
+        ran_at=NEXT_CHECK_AT,
+        check_run=check_run,
+    )
+
+    result, _ = sync_available_check_run(session, project=project, check_run=check_run)
+
+    assert len(result.resolved_incidents) == 1
+    incident = session.scalars(select(Incident)).one()
+    assert incident.status == IncidentStatus.RESOLVED.value
+    assert incident.resolved_check_run_id == check_run.id
+    assert alert_types(session) == [
+        AlertType.INCIDENT_OPENED.value,
+        AlertType.INCIDENT_RECOVERED.value,
+    ]
+
+
+def test_check_without_scenarios_still_resolves_other_incidents(session: Session) -> None:
+    user, project = create_project(session)
+    scenario = create_scenario(session, project=project)
+    down_check_run = create_check_run(
+        session,
+        project=project,
+        requested_by_id=user.id,
+        status=CheckRunStatus.FAILED,
+        created_at=FAILED_AT,
+    )
+    create_scenario_run(
+        session,
+        project=project,
+        scenario=scenario,
+        requested_by_id=user.id,
+        status=ScenarioRunStatus.FAILED,
+        ran_at=FAILED_AT,
+        check_run=down_check_run,
+    )
+    down_availability, down_score = record_score_for_availability(
+        session,
+        project=project,
+        check_run=down_check_run,
+        is_available=False,
+        status_code=None,
+        response_time_ms=None,
+        failure_reason="Connection timed out.",
+    )
+    incidents.sync_incidents_for_check_run(
+        session,
+        check_run=down_check_run,
+        project=project,
+        availability_result=down_availability,
+        lighthouse_result=None,
+        score_result=down_score,
+    )
+    assert {incident.trigger_type for incident in session.scalars(select(Incident))} == {
+        IncidentTriggerType.SERVICE_CONNECTION_FAILURE.value,
+        IncidentTriggerType.CRITICAL_SCENARIO_FAILURE.value,
+    }
+    check_run = create_check_run_without_scenarios(
+        session,
+        project=project,
+        requested_by_id=user.id,
+    )
+
+    result, _ = sync_available_check_run(session, project=project, check_run=check_run)
+
+    # 연결은 이번 검사가 직접 확인했으니 닫고, 시나리오는 확인한 적이 없으니 둔다.
+    assert [incident.trigger_type for incident in result.resolved_incidents] == [
+        IncidentTriggerType.SERVICE_CONNECTION_FAILURE.value
+    ]
+    statuses = {
+        incident.trigger_type: incident.status for incident in session.scalars(select(Incident))
+    }
+    assert statuses == {
+        IncidentTriggerType.SERVICE_CONNECTION_FAILURE.value: IncidentStatus.RESOLVED.value,
+        IncidentTriggerType.CRITICAL_SCENARIO_FAILURE.value: IncidentStatus.OPEN.value,
+    }

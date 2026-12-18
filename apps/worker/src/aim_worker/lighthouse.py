@@ -54,7 +54,9 @@ def run_lighthouse_scan(
     *,
     resolver: AddressResolver | None = None,
     runner: CommandRunner | None = None,
+    timeout_seconds: int | None = None,
 ) -> LighthouseScanResult:
+    """Lighthouse를 한 번 돌린다. `timeout_seconds`를 주지 않으면 설정된 제한 시간을 쓴다."""
     try:
         validate_service_url(service_url, resolver=resolver)
     except UrlValidationError:
@@ -75,7 +77,12 @@ def run_lighthouse_scan(
                     output_path=output_path,
                     egress=egress,
                 )
-                completed_process = command_runner(command, settings.lighthouse_timeout_seconds)
+                completed_process = command_runner(
+                    command,
+                    settings.lighthouse_timeout_seconds
+                    if timeout_seconds is None
+                    else timeout_seconds,
+                )
         except FileNotFoundError:
             return failed_lighthouse_result(service_url, "Lighthouse CLI is not available.")
         except subprocess.TimeoutExpired:

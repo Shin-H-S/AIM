@@ -10,6 +10,7 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import pytest
+from aim_api.config import get_settings
 from aim_api.url_validation import ResolvedAddress
 from aim_worker import lighthouse
 from aim_worker.lighthouse import (
@@ -258,6 +259,27 @@ def test_run_lighthouse_scan_records_timeout() -> None:
 
     assert result.is_successful is False
     assert result.failure_reason == "Lighthouse scan timed out."
+
+
+def test_run_lighthouse_scan_uses_the_configured_time_limit_unless_given_one() -> None:
+    time_limits: list[int] = []
+
+    def runner(command: Sequence[str], timeout_seconds: int) -> subprocess.CompletedProcess[str]:
+        time_limits.append(timeout_seconds)
+        write_lighthouse_payload(get_output_path(command))
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    run_lighthouse_scan("https://example.com", resolver=public_resolver, runner=runner)
+    # 다시 재는 측정은 검사 작업에 남은 시간만큼만 준다.
+    shorter = run_lighthouse_scan(
+        "https://example.com",
+        resolver=public_resolver,
+        runner=runner,
+        timeout_seconds=75,
+    )
+
+    assert time_limits == [get_settings().lighthouse_timeout_seconds, 75]
+    assert shorter.is_successful is True
 
 
 def test_run_lighthouse_scan_prefers_report_over_nonzero_exit_code() -> None:

@@ -1,5 +1,7 @@
 import logging
+import time
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 from aim_api.config import get_settings
@@ -15,6 +17,7 @@ from aim_api.services import artifacts as artifact_service
 from aim_api.services import check_runs as check_run_service
 from aim_api.services import deploy_summaries as deploy_summary_service
 from aim_api.services import incidents as incident_service
+from aim_api.services import regression_judgments as regression_judgment_service
 from aim_api.services import run_comparisons as run_comparison_service
 from aim_api.services import scan_queue
 from aim_api.services import scan_scheduling as scan_scheduling_service
@@ -43,7 +46,7 @@ from aim_worker.artifacts import (
 )
 from aim_worker.availability import scan_http_availability
 from aim_worker.celery_app import celery_app
-from aim_worker.lighthouse import run_lighthouse_scan
+from aim_worker.lighthouse import LighthouseScanResult, run_lighthouse_scan
 from aim_worker.playwright_runner import ExecutedStepResult, run_playwright_scenario
 from aim_worker.ssl_inspection import inspect_ssl_certificate
 
@@ -60,6 +63,16 @@ SCHEDULED_CHECK_RUN_ENQUEUE_FAILED_REASON = "Scan queue is unavailable."
 AGENT_INVESTIGATION_FAILED_MESSAGE = "Failed to run agent investigation for check run."
 AGENT_INVESTIGATION_ENQUEUE_FAILED_MESSAGE = "Failed to enqueue agent investigation task."
 ARTIFACT_PURGE_FAILED_MESSAGE = "Failed to purge expired artifacts."
+REMEASUREMENT_FAILED_REASON = "Lighthouse remeasurement failed."
+REMEASUREMENT_ERROR_MESSAGE = "Performance remeasurement raised an error."
+REMEASUREMENT_SKIPPED_MESSAGE = "Skipped performance remeasurement: not enough time left."
+
+CHECK_RUN_SOFT_TIME_LIMIT_SECONDS = 240
+CHECK_RUN_TIME_LIMIT_SECONDS = 300
+# 재측정이 제한 시간을 다 쓰고 끝나도 결과 저장·채점·경보 판단을 마칠 시간을 남긴다.
+REMEASURE_RESERVE_SECONDS = 30
+# 이보다 짧게밖에 줄 수 없으면 다시 재지 않는다. 측정 한 번은 보통 13초 안팎이다.
+REMEASURE_MIN_TIMEOUT_SECONDS = 45
 logger = logging.getLogger(__name__)
 
 
@@ -468,6 +481,121 @@ def run_agent_investigation(
             raise
 
 
+def monotonic_seconds() -> float:
+    return time.monotonic()
+
+
+def remeasure_timeout_seconds(task_started_at: float) -> int | None:
+    """지금 다시 잰다면 줄 수 있는 제한 시간. 검사 작업에 남은 시간이 모자라면 None이다."""
+    remaining = (
+        CHECK_RUN_SOFT_TIME_LIMIT_SECONDS
+        - (monotonic_seconds() - task_started_at)
+        - REMEASURE_RESERVE_SECONDS
+    )
+    if remaining < REMEASURE_MIN_TIMEOUT_SECONDS:
+        return None
+
+    return min(get_settings().lighthouse_timeout_seconds, int(remaining))
+
+
+def build_remeasurement(
+    *,
+    performance_score: int | None = None,
+    largest_contentful_paint_ms: int | None = None,
+    total_blocking_time_ms: int | None = None,
+    cumulative_layout_shift: float | None = None,
+    failure_reason: str | None = None,
+) -> dict[str, Any]:
+    """`lighthouse_results.performance_remeasurements`에 저장하는 재측정 한 번."""
+    return {
+        "performance_score": performance_score,
+        "largest_contentful_paint_ms": largest_contentful_paint_ms,
+        "total_blocking_time_ms": total_blocking_time_ms,
+        "cumulative_layout_shift": cumulative_layout_shift,
+        "failure_reason": failure_reason,
+        "measured_at": datetime.now(UTC).isoformat(),
+    }
+
+
+def measure_performance_again(
+    service_url: str,
+    *,
+    timeout_seconds: int,
+    check_run_id: UUID,
+) -> dict[str, Any]:
+    """Lighthouse를 한 번 더 돌려 저장할 형태로 돌려준다.
+
+    실패한 측정과 측정 중의 오류는 점수 없는 시도로만 남긴다 — 다시 재는 일이 검사를
+    실패로 바꾸면 안 된다. 오류의 내용은 저장하지 않고 로그에만 남긴다.
+    """
+    try:
+        result = run_lighthouse_scan(service_url, timeout_seconds=timeout_seconds)
+    except Exception:
+        logger.exception(REMEASUREMENT_ERROR_MESSAGE, extra={"check_run_id": str(check_run_id)})
+        return build_remeasurement(failure_reason=REMEASUREMENT_FAILED_REASON)
+
+    if not result.is_successful:
+        return build_remeasurement(
+            failure_reason=result.failure_reason or REMEASUREMENT_FAILED_REASON
+        )
+
+    return build_remeasurement(
+        performance_score=result.performance_score,
+        largest_contentful_paint_ms=result.largest_contentful_paint_ms,
+        total_blocking_time_ms=result.total_blocking_time_ms,
+        cumulative_layout_shift=result.cumulative_layout_shift,
+    )
+
+
+def remeasure_suspected_performance(
+    session: Session,
+    *,
+    project_id: UUID,
+    check_run_id: UUID,
+    service_url: str,
+    first_result: LighthouseScanResult,
+    task_started_at: float,
+) -> list[dict[str, Any]] | None:
+    """웹 성능의 첫 측정이 평소 범위 아래면 그 자리에서 최대 두 번 다시 잰다.
+
+    돌려주는 값은 Lighthouse 결과와 함께 저장할 재측정 목록이다(다시 재지 않았으면 None).
+    한 번 튀는 낮은 측정을 회귀로 부르지 않기 위한 것으로, 점수는 첫 측정 그대로다. 더 잴지는
+    채점이 판정에 쓰는 것과 같은 규칙이 정한다
+    (docs/decisions/0005-confirm-regression-by-remeasuring.md).
+    """
+    if not first_result.is_successful:
+        return None
+
+    history = regression_judgment_service.load_category_history(
+        session,
+        project_id=project_id,
+        check_run_id=check_run_id,
+    )[regression_judgment_service.REMEASURED_CATEGORY_KEY]
+    remeasurements: list[dict[str, Any]] = []
+    while regression_judgment_service.needs_remeasurement(
+        history=history,
+        first_score=first_result.performance_score,
+        attempts=[remeasurement["performance_score"] for remeasurement in remeasurements],
+    ):
+        timeout_seconds = remeasure_timeout_seconds(task_started_at)
+        if timeout_seconds is None:
+            logger.info(
+                REMEASUREMENT_SKIPPED_MESSAGE,
+                extra={"project_id": str(project_id), "check_run_id": str(check_run_id)},
+            )
+            break
+
+        remeasurements.append(
+            measure_performance_again(
+                service_url,
+                timeout_seconds=timeout_seconds,
+                check_run_id=check_run_id,
+            )
+        )
+
+    return remeasurements or None
+
+
 def refresh_linked_check_run_score(session: Session, *, scenario_run: ScenarioRun) -> None:
     if scenario_run.check_run_id is None:
         return
@@ -647,10 +775,11 @@ def run_scenario_run(scenario_run_id: str) -> None:
 
 @celery_app.task(  # type: ignore[untyped-decorator]
     name=RUN_CHECK_RUN_TASK_NAME,
-    soft_time_limit=240,
-    time_limit=300,
+    soft_time_limit=CHECK_RUN_SOFT_TIME_LIMIT_SECONDS,
+    time_limit=CHECK_RUN_TIME_LIMIT_SECONDS,
 )
 def run_check_run(check_run_id: str) -> None:
+    task_started_at = monotonic_seconds()
     parsed_check_run_id = UUID(check_run_id)
     with SessionLocal() as session:
         try:
@@ -775,8 +904,18 @@ def run_check_run(check_run_id: str) -> None:
                 check_run_id=parsed_check_run_id,
             )
             try:
-                lighthouse_result = run_lighthouse_scan(
-                    availability_result.final_url or project.service_url,
+                lighthouse_target_url = availability_result.final_url or project.service_url
+                lighthouse_result = run_lighthouse_scan(lighthouse_target_url)
+                # 첫 측정과 다시 잰 값은 아래에서 한 번에 저장한다. 그 전까지는 Lighthouse
+                # 결과가 아직 없는 검사라, 다시 재는 동안 연결된 시나리오가 끝나 채점돼도
+                # 첫 측정만 반영된 중간 상태가 생기지 않는다.
+                performance_remeasurements = remeasure_suspected_performance(
+                    session,
+                    project_id=project.id,
+                    check_run_id=parsed_check_run_id,
+                    service_url=lighthouse_target_url,
+                    first_result=lighthouse_result,
+                    task_started_at=task_started_at,
                 )
                 raw_json_artifact_id = None
                 if lighthouse_result.raw_json is not None:
@@ -813,6 +952,7 @@ def run_check_run(check_run_id: str) -> None:
                     raw_json_artifact_id=raw_json_artifact_id,
                     failure_reason=lighthouse_result.failure_reason,
                     top_audits=lighthouse_result.top_audits,
+                    performance_remeasurements=performance_remeasurements,
                 )
             except Exception:
                 check_run_service.mark_check_run_failed(

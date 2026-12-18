@@ -10,3 +10,4 @@
 - [0002. 조사 에이전트 자동 운영 승격 — 게이트 판정](0002-agent-auto-investigation-gate.md) (2026-07-27)
 - [0003. 노이즈를 아는 회귀 판정 — "직전보다 낮다"가 아니라 "평소를 벗어났다"](0003-noise-aware-regression-judgment.md) (2026-12-04)
 - [0004. 브라우저의 목적지는 URL이 아니라 연결하는 순간에 검사한다](0004-browser-egress-address-check.md) (2026-12-15)
+- [0005. 재측정으로 회귀 확정 — 낮게 나온 성능 점수는 다시 재 본 뒤에 회귀라고 한다](0005-confirm-regression-by-remeasuring.md) (2026-12-18)

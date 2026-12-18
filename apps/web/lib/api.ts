@@ -158,6 +158,16 @@ export type RegressionJudgmentCategory = {
   delta: number;
   tolerance: number;
   history_count: number;
+  // 첫 측정이 평소 범위 아래로 나와 다시 잰 결과. 의심이 났던 항목(실제로는 웹 성능)에만 있다.
+  // current·delta는 언제나 첫 측정이다.
+  confirmation?: RegressionConfirmation;
+};
+
+// confirmed: 회귀 확정(status는 regressed), not_confirmed: 의심 취소(within_usual_range),
+// unavailable: 확인하지 못함(regressed 유지). remeasured는 성공한 재측정 점수를 잰 순서대로.
+export type RegressionConfirmation = {
+  outcome: "confirmed" | "not_confirmed" | "unavailable";
+  remeasured: number[];
 };
 
 export type RegressionJudgment = {

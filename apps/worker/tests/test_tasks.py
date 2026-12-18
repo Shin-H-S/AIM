@@ -1,9 +1,12 @@
 from collections.abc import Iterator
 from contextlib import suppress
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+from aim_api.config import get_settings
 from aim_api.models.ai_report import AIReport
 from aim_api.models.alert import Alert, Incident, IncidentStatus, IncidentTriggerType
 from aim_api.models.check_run import CheckRun, CheckRunStatus
@@ -30,6 +33,7 @@ from aim_api.models.user import User
 from aim_api.services import ai_report_narratives, scan_queue, scanner_results, score_results
 from aim_api.services import ai_reports as ai_report_service
 from aim_api.services import alert_delivery as alert_delivery_service
+from aim_api.services import check_runs as check_run_service
 from aim_api.services.alert_delivery import AlertDeliveryResult
 from aim_worker import tasks
 from aim_worker.artifacts import StoredArtifact
@@ -42,6 +46,7 @@ from aim_worker.playwright_runner import (
     ScenarioExecutionResult,
 )
 from aim_worker.ssl_inspection import SslInspectionResult
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -66,7 +71,11 @@ def ssl_inspection(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def lighthouse_scan(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_run_lighthouse_scan(service_url: str) -> LighthouseScanResult:
+    def fake_run_lighthouse_scan(
+        service_url: str,
+        *,
+        timeout_seconds: int | None = None,
+    ) -> LighthouseScanResult:
         return successful_lighthouse_result(service_url)
 
     monkeypatch.setattr(tasks, "run_lighthouse_scan", fake_run_lighthouse_scan)
@@ -1126,3 +1135,482 @@ def test_failed_step_stores_empty_links_as_evidence() -> None:
 
     assert tasks.page_links_payload(broken_ui) == []
     assert tasks.page_links_payload(passed) is None
+
+
+# --- 재측정으로 회귀 확정 (ADR 0005) -------------------------------------------------
+
+# 10개면 평소 93 · 허용폭 4.88, 앞의 9개면 평소 93 · 허용폭 5(바닥값)다.
+PERFORMANCE_HISTORY = [93, 91, 95, 92, 96, 93, 94, 90, 93, 95]
+HISTORY_START = datetime(2026, 12, 1, tzinfo=UTC)
+
+
+class ScriptedLighthouse:
+    """정해 둔 순서대로 측정 결과를 돌려주는 Lighthouse 대역. 호출을 기록한다.
+
+    결과가 정수면 그 성능 점수로 성공한 측정, None이면 실패한 측정, 예외면 그 예외를 던진다.
+    측정 결과를 직접 줄 수도 있다.
+    """
+
+    def __init__(self, *outcomes: int | None | Exception | LighthouseScanResult) -> None:
+        self.outcomes = outcomes
+        self.calls: list[tuple[str, int | None]] = []
+
+    def __call__(
+        self,
+        service_url: str,
+        *,
+        timeout_seconds: int | None = None,
+    ) -> LighthouseScanResult:
+        self.calls.append((service_url, timeout_seconds))
+        if len(self.calls) > len(self.outcomes):
+            raise AssertionError("Lighthouse was run more often than the test scripted.")
+
+        outcome = self.outcomes[len(self.calls) - 1]
+        if isinstance(outcome, Exception):
+            raise outcome
+        if isinstance(outcome, LighthouseScanResult):
+            return outcome
+        if outcome is None:
+            return failed_lighthouse_result(service_url)
+        return replace(successful_lighthouse_result(service_url), performance_score=outcome)
+
+
+def create_check_run_with_performance_history(
+    session: Session,
+    *,
+    scores: list[int],
+) -> CheckRun:
+    """성능 점수 이력이 `scores`인 프로젝트에 새 검사를 대기 상태로 만든다."""
+    first_run = create_check_run(session, status=CheckRunStatus.QUEUED)
+    runs = [first_run]
+    for _ in scores:
+        check_run = CheckRun(
+            project_id=first_run.project_id,
+            requested_by_id=first_run.requested_by_id,
+            status=CheckRunStatus.QUEUED.value,
+            trigger_source="manual",
+        )
+        session.add(check_run)
+        runs.append(check_run)
+    for hour, check_run in enumerate(runs):
+        check_run.created_at = HISTORY_START + timedelta(hours=hour)
+        check_run.queued_at = check_run.created_at
+    session.commit()
+
+    for check_run, performance_score in zip(runs, scores, strict=False):
+        check_run.status = CheckRunStatus.COMPLETED.value
+        check_run.finished_at = check_run.created_at
+        session.commit()
+        record_completed_baseline_result(
+            session,
+            check_run=check_run,
+            performance_score=performance_score,
+        )
+
+    session.refresh(runs[-1])
+    return runs[-1]
+
+
+def run_check_with_lighthouse(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    history: list[int],
+    lighthouse: ScriptedLighthouse,
+) -> CheckRun:
+    check_run = create_check_run_with_performance_history(session, scores=history)
+    monkeypatch.setattr(tasks, "scan_http_availability", available_result)
+    monkeypatch.setattr(tasks, "run_lighthouse_scan", lighthouse)
+
+    tasks.run_check_run.run(str(check_run.id))
+
+    session.expire_all()
+    session.refresh(check_run)
+    return check_run
+
+
+def stored_lighthouse_result(session: Session, check_run: CheckRun) -> LighthouseResult:
+    return session.scalars(
+        select(LighthouseResult).where(LighthouseResult.check_run_id == check_run.id)
+    ).one()
+
+
+def stored_score_result(session: Session, check_run: CheckRun) -> ScoreResult:
+    return session.scalars(
+        select(ScoreResult).where(ScoreResult.check_run_id == check_run.id)
+    ).one()
+
+
+def judged_web_performance(session: Session, check_run: CheckRun) -> dict[str, Any]:
+    score_result = stored_score_result(session, check_run)
+    assert score_result.score_breakdown is not None
+    entry: dict[str, Any] = next(
+        category
+        for category in score_result.score_breakdown["regression"]["categories"]
+        if category["key"] == "web_performance"
+    )
+    return entry
+
+
+def remeasured_scores(session: Session, check_run: CheckRun) -> list[int | None] | None:
+    remeasurements = stored_lighthouse_result(session, check_run).performance_remeasurements
+    if remeasurements is None:
+        return None
+    return [remeasurement["performance_score"] for remeasurement in remeasurements]
+
+
+def test_performance_below_the_usual_range_is_measured_again(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lighthouse = ScriptedLighthouse(87, 92, 89)
+
+    check_run = run_check_with_lighthouse(
+        session,
+        monkeypatch,
+        history=PERFORMANCE_HISTORY,
+        lighthouse=lighthouse,
+    )
+
+    # 첫 측정과 같은 주소를 두 번 더 쟀다.
+    assert [service_url for service_url, _ in lighthouse.calls] == ["https://example.com"] * 3
+    assert check_run.status == CheckRunStatus.COMPLETED.value
+    # 점수 컬럼은 첫 측정이고, 다시 잰 값은 따로 남는다.
+    lighthouse_result = stored_lighthouse_result(session, check_run)
+    assert lighthouse_result.performance_score == 87
+    assert remeasured_scores(session, check_run) == [92, 89]
+    assert lighthouse_result.performance_remeasurements is not None
+    assert lighthouse_result.performance_remeasurements[0] == {
+        "performance_score": 92,
+        "largest_contentful_paint_ms": 1200,
+        "total_blocking_time_ms": 30,
+        "cumulative_layout_shift": 0.02,
+        "failure_reason": None,
+        "measured_at": lighthouse_result.performance_remeasurements[0]["measured_at"],
+    }
+    assert (
+        datetime.fromisoformat(
+            lighthouse_result.performance_remeasurements[0]["measured_at"]
+        ).tzinfo
+        is not None
+    )
+    # 다시 잰 두 번이 모두 평소 범위라 회귀가 아니다. 점수는 첫 측정 그대로다.
+    web_performance = judged_web_performance(session, check_run)
+    assert web_performance["status"] == "within_usual_range"
+    assert web_performance["confirmation"] == {"outcome": "not_confirmed", "remeasured": [92, 89]}
+    score_result = stored_score_result(session, check_run)
+    assert score_result.web_performance_score == 87
+    assert score_result.regression_stability_score == 100
+
+
+def test_performance_within_the_usual_range_is_measured_once(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lighthouse = ScriptedLighthouse(89)
+
+    check_run = run_check_with_lighthouse(
+        session,
+        monkeypatch,
+        history=PERFORMANCE_HISTORY,
+        lighthouse=lighthouse,
+    )
+
+    # 첫 측정은 지금처럼 설정된 제한 시간으로 한 번만 잰다.
+    assert lighthouse.calls == [("https://example.com", None)]
+    assert remeasured_scores(session, check_run) is None
+    assert "confirmation" not in judged_web_performance(session, check_run)
+
+
+def test_remeasuring_stops_as_soon_as_the_regression_is_confirmed(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lighthouse = ScriptedLighthouse(87, 86)
+
+    check_run = run_check_with_lighthouse(
+        session,
+        monkeypatch,
+        history=PERFORMANCE_HISTORY,
+        lighthouse=lighthouse,
+    )
+
+    assert len(lighthouse.calls) == 2
+    assert check_run.status == CheckRunStatus.COMPLETED.value
+    web_performance = judged_web_performance(session, check_run)
+    assert web_performance["status"] == "regressed"
+    assert web_performance["confirmation"] == {"outcome": "confirmed", "remeasured": [86]}
+    # 감점은 첫 측정의 하락폭(6점 × 2배)이다.
+    assert stored_score_result(session, check_run).regression_stability_score == 88
+
+
+def test_new_project_stops_remeasuring_once_a_measurement_is_back_in_range(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lighthouse = ScriptedLighthouse(87, 90)
+
+    check_run = run_check_with_lighthouse(
+        session,
+        monkeypatch,
+        history=[93],
+        lighthouse=lighthouse,
+    )
+
+    assert len(lighthouse.calls) == 2
+    web_performance = judged_web_performance(session, check_run)
+    assert web_performance["status"] == "within_usual_range"
+    assert web_performance["confirmation"] == {"outcome": "not_confirmed", "remeasured": [90]}
+
+
+def test_first_check_of_a_project_is_not_measured_again(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lighthouse = ScriptedLighthouse(40)
+
+    check_run = run_check_with_lighthouse(session, monkeypatch, history=[], lighthouse=lighthouse)
+
+    assert len(lighthouse.calls) == 1
+    assert check_run.status == CheckRunStatus.COMPLETED.value
+    assert remeasured_scores(session, check_run) is None
+
+
+def test_failed_first_measurement_is_not_measured_again(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 실패한 측정은 판정하지 않으므로, 낮은 점수를 싣고 왔더라도 다시 재지 않는다.
+    lighthouse = ScriptedLighthouse(
+        replace(failed_lighthouse_result("https://example.com"), performance_score=40)
+    )
+
+    check_run = run_check_with_lighthouse(
+        session,
+        monkeypatch,
+        history=PERFORMANCE_HISTORY,
+        lighthouse=lighthouse,
+    )
+
+    assert len(lighthouse.calls) == 1
+    assert check_run.status == CheckRunStatus.FAILED.value
+    assert check_run.failure_reason == "Lighthouse CLI failed."
+    assert remeasured_scores(session, check_run) is None
+
+
+def test_remeasurement_is_skipped_when_the_task_has_no_time_left(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lighthouse = ScriptedLighthouse(87)
+    # 작업이 시작한 지 170초가 지났다 — 제한 240초에서 마무리 30초를 빼면 40초가 남는다.
+    clock = iter([1_000.0, 1_170.0])
+    monkeypatch.setattr(tasks, "monotonic_seconds", lambda: next(clock))
+
+    check_run = run_check_with_lighthouse(
+        session,
+        monkeypatch,
+        history=PERFORMANCE_HISTORY,
+        lighthouse=lighthouse,
+    )
+
+    assert len(lighthouse.calls) == 1
+    assert check_run.status == CheckRunStatus.COMPLETED.value
+    assert remeasured_scores(session, check_run) is None
+    # 다시 재지 못했으니 첫 측정의 판정(회귀)을 그대로 둔다.
+    web_performance = judged_web_performance(session, check_run)
+    assert web_performance["status"] == "regressed"
+    assert web_performance["confirmation"] == {"outcome": "unavailable", "remeasured": []}
+
+
+def test_remeasurement_gets_no_more_time_than_the_task_has_left(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lighthouse = ScriptedLighthouse(87, 92, 89)
+    # 시작 → 첫 재측정 직전(20초 경과) → 두 번째 재측정 직전(120초 경과).
+    clock = iter([1_000.0, 1_020.0, 1_120.0])
+    monkeypatch.setattr(tasks, "monotonic_seconds", lambda: next(clock))
+
+    run_check_with_lighthouse(
+        session,
+        monkeypatch,
+        history=PERFORMANCE_HISTORY,
+        lighthouse=lighthouse,
+    )
+
+    assert get_settings().lighthouse_timeout_seconds == 180
+    assert lighthouse.calls == [
+        ("https://example.com", None),
+        # 240 - 20 - 30 = 190초가 남았지만 설정된 제한 시간(180초)을 넘기지 않는다.
+        ("https://example.com", 180),
+        # 240 - 120 - 30 = 90초만 준다.
+        ("https://example.com", 90),
+    ]
+
+
+def test_remeasurement_that_fails_or_raises_does_not_fail_the_check(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lighthouse = ScriptedLighthouse(87, None, RuntimeError("browser crashed at 10.0.0.5"))
+
+    check_run = run_check_with_lighthouse(
+        session,
+        monkeypatch,
+        history=PERFORMANCE_HISTORY,
+        lighthouse=lighthouse,
+    )
+
+    assert len(lighthouse.calls) == 3
+    assert check_run.status == CheckRunStatus.COMPLETED.value
+    assert check_run.failure_reason is None
+    # 실패한 재측정은 시도로 남고 점수는 없다. 오류의 내용은 저장하지 않는다.
+    lighthouse_result = stored_lighthouse_result(session, check_run)
+    assert lighthouse_result.performance_score == 87
+    assert remeasured_scores(session, check_run) == [None, None]
+    assert lighthouse_result.performance_remeasurements is not None
+    assert [
+        remeasurement["failure_reason"]
+        for remeasurement in lighthouse_result.performance_remeasurements
+    ] == ["Lighthouse CLI failed.", "Lighthouse remeasurement failed."]
+    web_performance = judged_web_performance(session, check_run)
+    assert web_performance["status"] == "regressed"
+    assert web_performance["confirmation"] == {"outcome": "unavailable", "remeasured": []}
+
+
+def test_remeasurement_cut_by_the_soft_time_limit_still_completes_the_check(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lighthouse = ScriptedLighthouse(87, SoftTimeLimitExceeded())
+    # 시작 → 첫 재측정 직전 → Celery가 재측정을 끊은 뒤(240초를 넘겼다).
+    clock = iter([1_000.0, 1_020.0, 1_241.0])
+    monkeypatch.setattr(tasks, "monotonic_seconds", lambda: next(clock))
+
+    check_run = run_check_with_lighthouse(
+        session,
+        monkeypatch,
+        history=PERFORMANCE_HISTORY,
+        lighthouse=lighthouse,
+    )
+
+    # 첫 측정은 이미 성공했다. 끊긴 재측정 하나 때문에 검사를 실패로 끝내지 않는다.
+    assert len(lighthouse.calls) == 2
+    assert check_run.status == CheckRunStatus.COMPLETED.value
+    assert remeasured_scores(session, check_run) == [None]
+    web_performance = judged_web_performance(session, check_run)
+    assert web_performance["status"] == "regressed"
+    assert web_performance["confirmation"] == {"outcome": "unavailable", "remeasured": []}
+
+
+def test_scenario_finishing_during_remeasurement_does_not_change_the_final_score(
+    session: Session,
+    session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    check_run = create_check_run_with_performance_history(session, scores=PERFORMANCE_HISTORY)
+    scripted = ScriptedLighthouse(87, 92, 89)
+    scores_seen_while_remeasuring: list[int | None] = []
+
+    def lighthouse(service_url: str, *, timeout_seconds: int | None = None) -> LighthouseScanResult:
+        if scripted.calls:
+            # 다시 재는 동안 연결된 시나리오가 끝나 다른 워커가 이 검사를 다시 채점한다.
+            with session_factory() as other_session:
+                tasks.refresh_linked_check_run_score(
+                    other_session,
+                    scenario_run=ScenarioRun(check_run_id=check_run.id),
+                )
+                interim = other_session.scalars(
+                    select(ScoreResult).where(ScoreResult.check_run_id == check_run.id)
+                ).one()
+                scores_seen_while_remeasuring.append(interim.web_performance_score)
+        return scripted(service_url, timeout_seconds=timeout_seconds)
+
+    monkeypatch.setattr(tasks, "scan_http_availability", available_result)
+    monkeypatch.setattr(tasks, "run_lighthouse_scan", lighthouse)
+
+    tasks.run_check_run.run(str(check_run.id))
+
+    # 다시 재는 동안에는 Lighthouse 결과가 아직 없는 검사다 — 첫 측정만 반영된 중간 상태가 없다.
+    assert scores_seen_while_remeasuring == [None, None]
+    session.expire_all()
+    web_performance = judged_web_performance(session, check_run)
+    assert web_performance["status"] == "within_usual_range"
+    assert web_performance["confirmation"] == {"outcome": "not_confirmed", "remeasured": [92, 89]}
+    score_result = stored_score_result(session, check_run)
+    assert score_result.web_performance_score == 87
+    assert score_result.regression_stability_score == 100
+
+
+def test_no_database_transaction_stays_open_while_performance_is_measured_again(
+    session: Session,
+    session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    check_run = create_check_run_with_performance_history(session, scores=PERFORMANCE_HISTORY)
+    worker_sessions: list[Session] = []
+
+    def recording_session_factory() -> Session:
+        worker_session = session_factory()
+        worker_sessions.append(worker_session)
+        return worker_session
+
+    scripted = ScriptedLighthouse(87, 92, 89)
+    open_transactions: list[bool] = []
+
+    def lighthouse(service_url: str, *, timeout_seconds: int | None = None) -> LighthouseScanResult:
+        if scripted.calls:
+            open_transactions.append(
+                any(worker_session.in_transaction() for worker_session in worker_sessions)
+            )
+        return scripted(service_url, timeout_seconds=timeout_seconds)
+
+    monkeypatch.setattr(tasks, "SessionLocal", recording_session_factory)
+    monkeypatch.setattr(tasks, "scan_http_availability", available_result)
+    monkeypatch.setattr(tasks, "run_lighthouse_scan", lighthouse)
+
+    tasks.run_check_run.run(str(check_run.id))
+
+    # 다시 재는 수십 초 동안 트랜잭션이 열려 있으면 이력을 읽은 테이블의 잠금이 남는다.
+    # 그 사이에 마이그레이션이 그 테이블을 고치려 하면 기다리게 되고, 뒤따르는 조회까지 막힌다.
+    assert open_transactions == [False, False]
+    session.expire_all()
+    assert remeasured_scores(session, check_run) == [92, 89]
+
+
+def test_retried_task_does_not_keep_remeasurements_of_the_earlier_attempt(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    check_run = create_check_run_with_performance_history(session, scores=PERFORMANCE_HISTORY)
+    monkeypatch.setattr(tasks, "scan_http_availability", available_result)
+    # 첫 시도: 다시 잰 값까지 저장한 뒤, 검사를 끝내기 직전에 워커가 죽었다.
+    with monkeypatch.context() as first_attempt:
+        first_attempt.setattr(tasks, "run_lighthouse_scan", ScriptedLighthouse(87, 92, 89))
+        first_attempt.setattr(check_run_service, "mark_check_run_completed", crash_worker)
+        with pytest.raises(WorkerCrashed):
+            tasks.run_check_run.run(str(check_run.id))
+    session.expire_all()
+    session.refresh(check_run)
+    assert check_run.status == CheckRunStatus.ANALYZING.value
+    assert remeasured_scores(session, check_run) == [92, 89]
+
+    # 다시 전달된 작업: 이번에는 첫 측정이 평소 범위라 다시 재지 않는다.
+    monkeypatch.setattr(tasks, "run_lighthouse_scan", ScriptedLighthouse(93))
+    tasks.run_check_run.run(str(check_run.id))
+
+    session.expire_all()
+    session.refresh(check_run)
+    assert check_run.status == CheckRunStatus.COMPLETED.value
+    assert stored_lighthouse_result(session, check_run).performance_score == 93
+    assert remeasured_scores(session, check_run) is None
+    assert "confirmation" not in judged_web_performance(session, check_run)
+
+
+class WorkerCrashed(BaseException):
+    """워커 프로세스가 죽은 것을 흉내 낸다 — 작업의 예외 처리에 걸리지 않는다."""
+
+
+def crash_worker(*args: object, **kwargs: object) -> None:
+    raise WorkerCrashed

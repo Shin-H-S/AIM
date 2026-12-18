@@ -3,13 +3,18 @@
 // "직전보다 몇 점 낮다"는 사실이고 "평소 흔들림을 벗어났다"가 판정이다. 판정은 서버가
 // 한 번 하고(score_breakdown.regression) 화면은 다시 계산하지 않는다.
 // 규칙: docs/decisions/0003-noise-aware-regression-judgment.md
-import type { RegressionJudgmentCategory, ScoreBreakdown } from "./api";
+import type { RegressionConfirmation, RegressionJudgmentCategory, ScoreBreakdown } from "./api";
 import { formatTolerance } from "./format";
 import { scoreCategoryLabel } from "./scoreBreakdown";
 
 const USUAL_RANGE_RULE = "usual-range-v1";
 
 const JUDGMENT_STATUSES = new Set(["regressed", "within_usual_range", "improved"]);
+
+const CONFIRMATION_OUTCOMES = new Set(["confirmed", "not_confirmed", "unavailable"]);
+
+// 의심된 웹 성능은 최대 두 번 다시 잰다 (docs/decisions/0005-confirm-regression-by-remeasuring.md).
+const MAX_REMEASUREMENTS = 2;
 
 // AI 진단이 이 판정을 근거로 들 때 쓰는 근거 항목 id (API의 REGRESSION_JUDGMENT_EVIDENCE_ID).
 export const REGRESSION_JUDGMENT_EVIDENCE_ID = "regression-judgment";
@@ -47,10 +52,13 @@ export function buildUsualRangeRow(breakdown: ScoreBreakdown | null | undefined)
     .filter((category) => category.status !== "within_usual_range")
     .map(buildChip);
 
+  const rest = describeRest(categories.length - chips.length, chips.length > 0);
+  const cancelledNotes = categories.flatMap(describeCancelledSuspicion);
+
   return {
     kind: "judged",
     chips,
-    rest: describeRest(categories.length - chips.length, chips.length > 0)
+    rest: [...(rest === null ? [] : [rest]), ...cancelledNotes].join(" · ") || null
   };
 }
 
@@ -60,10 +68,38 @@ function buildChip(category: RegressionJudgmentCategory): UsualRangeChip {
   return {
     key: category.key,
     tone: regressed ? "regressed" : "improved",
-    text: `${scoreCategoryLabel(category.key)} ${formatSigned(category.delta)} ${
-      regressed ? "회귀" : "개선"
-    } · 평소 ${category.baseline}, 허용 ±${formatTolerance(category.tolerance)}`
+    text:
+      `${scoreCategoryLabel(category.key)} ${formatSigned(category.delta)} ${
+        regressed ? "회귀" : "개선"
+      } · 평소 ${category.baseline}, 허용 ±${formatTolerance(category.tolerance)}` +
+      describeConfirmation(category)
   };
+}
+
+// 회귀로 남은 항목에 붙는 재측정 결과. 점수(current·delta)는 첫 측정 그대로다.
+function describeConfirmation(category: RegressionJudgmentCategory): string {
+  const confirmation = readConfirmation(category);
+  if (confirmation === null || confirmation.outcome === "not_confirmed") {
+    return "";
+  }
+
+  const scores = confirmation.remeasured.join(", ");
+  if (confirmation.outcome === "confirmed") {
+    return ` · 재측정 ${scores}`;
+  }
+  return scores ? ` · 재측정 ${scores} (확인 못 함)` : " · 재측정 못 함";
+}
+
+// 다시 재 보니 평소 범위였던 항목 — 평소 범위로 세되, 첫 측정이 낮았다는 사실은 적어 둔다.
+function describeCancelledSuspicion(category: RegressionJudgmentCategory): string[] {
+  const confirmation = readConfirmation(category);
+  if (confirmation === null || confirmation.outcome !== "not_confirmed") {
+    return [];
+  }
+
+  const label = scoreCategoryLabel(category.key);
+  const scores = confirmation.remeasured.join(", ");
+  return [`${label} 첫 측정 ${category.current} → 재측정 ${scores} (회귀 아님)`];
 }
 
 function describeRest(withinCount: number, hasChips: boolean): string | null {
@@ -121,6 +157,40 @@ function isJudgedCategory(value: unknown): value is RegressionJudgmentCategory {
     isFiniteNumber(value.tolerance) &&
     isFiniteNumber(value.history_count)
   );
+}
+
+// 재측정 결과를 서버의 판독기(parse_stored_confirmation)와 같은 기준으로 읽는다. 덧붙는
+// 정보라, 모양이 틀리거나 판정과 어긋나면 그 항목이나 판정 전체를 버리지 않고 없는 것으로 본다.
+function readConfirmation(category: RegressionJudgmentCategory): RegressionConfirmation | null {
+  const confirmation: unknown = category.confirmation;
+  if (!isConfirmation(confirmation)) {
+    return null;
+  }
+
+  // 확정도 취소도 다시 잰 값이 있어야 나온다. 값이 없어도 되는 것은 "확인 못 함"뿐이다.
+  if (confirmation.outcome !== "unavailable" && confirmation.remeasured.length === 0) {
+    return null;
+  }
+
+  // 취소된 의심은 평소 범위로, 확정과 확인 못 함은 회귀로 저장된다.
+  const expectedStatus =
+    confirmation.outcome === "not_confirmed" ? "within_usual_range" : "regressed";
+  return category.status === expectedStatus ? confirmation : null;
+}
+
+function isConfirmation(value: unknown): value is RegressionConfirmation {
+  return (
+    isRecord(value) &&
+    typeof value.outcome === "string" &&
+    CONFIRMATION_OUTCOMES.has(value.outcome) &&
+    Array.isArray(value.remeasured) &&
+    value.remeasured.length <= MAX_REMEASUREMENTS &&
+    value.remeasured.every(isScore)
+  );
+}
+
+function isScore(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 100;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -84,7 +84,13 @@ def record_lighthouse_result(
     raw_json_artifact_id: UUID | None,
     failure_reason: str | None,
     top_audits: list[dict[str, Any]] | None = None,
+    performance_remeasurements: list[dict[str, Any]] | None = None,
 ) -> LighthouseResult:
+    """검사의 Lighthouse 결과를 저장한다. 점수 컬럼은 첫 측정이다.
+
+    `performance_remeasurements`도 언제나 덮어쓴다(다시 재지 않았으면 비운다). 검사당 한 행을
+    덮어쓰므로, 작업이 재시도돼도 이전 시도의 재측정이 새 첫 측정과 섞이지 않는다.
+    """
     result = get_lighthouse_result(session, check_run_id=check_run_id)
     if result is None:
         result = LighthouseResult(check_run_id=check_run_id)
@@ -100,6 +106,7 @@ def record_lighthouse_result(
     result.cumulative_layout_shift = cumulative_layout_shift
     result.total_blocking_time_ms = total_blocking_time_ms
     result.top_audits = top_audits
+    result.performance_remeasurements = performance_remeasurements
     result.raw_json_artifact_id = raw_json_artifact_id
     result.failure_reason = failure_reason
     session.commit()

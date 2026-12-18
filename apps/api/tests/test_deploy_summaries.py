@@ -368,6 +368,62 @@ def test_regression_line_counts_improvements_when_nothing_regressed() -> None:
     )
 
 
+def remeasured(entry: dict[str, Any], outcome: str, *scores: int) -> dict[str, Any]:
+    """다시 재서 확인한 결과가 붙은 판정 (ADR 0005)."""
+    return {**entry, "confirmation": {"outcome": outcome, "remeasured": list(scores)}}
+
+
+SUSPECTED_PERFORMANCE = judgment_entry(
+    "web_performance",
+    "regressed",
+    current=87,
+    baseline=93,
+    tolerance=4.88,
+)
+CANCELLED_PERFORMANCE = {**SUSPECTED_PERFORMANCE, "status": "within_usual_range"}
+
+
+@pytest.mark.parametrize(
+    ("entry", "line"),
+    [
+        (
+            remeasured(SUSPECTED_PERFORMANCE, "confirmed", 86),
+            "회귀 판정: 웹 성능 -6 (평소 93, 재측정 86)",
+        ),
+        (
+            remeasured(SUSPECTED_PERFORMANCE, "confirmed", 92, 88),
+            "회귀 판정: 웹 성능 -6 (평소 93, 재측정 92, 88)",
+        ),
+        (
+            remeasured(SUSPECTED_PERFORMANCE, "unavailable"),
+            "회귀 판정: 웹 성능 -6 (평소 93, 재측정 못 함)",
+        ),
+        (
+            remeasured(SUSPECTED_PERFORMANCE, "unavailable", 92),
+            "회귀 판정: 웹 성능 -6 (평소 93, 재측정 92 — 확인 못 함)",
+        ),
+        (
+            remeasured(CANCELLED_PERFORMANCE, "not_confirmed", 92, 89),
+            "회귀 판정: 없음 (5개 항목 평소 범위 · 웹 성능 87 → 재측정 92, 89)",
+        ),
+    ],
+)
+def test_regression_line_shows_what_remeasuring_found(entry: dict[str, Any], line: str) -> None:
+    assert build_regression_judgment_line(judged_score(entry)) == line
+
+
+def test_regression_line_notes_a_cancelled_suspicion_beside_another_regression() -> None:
+    score_result = judged_score(
+        remeasured(CANCELLED_PERFORMANCE, "not_confirmed", 92, 89),
+        judgment_entry("accessibility", "regressed", current=95, baseline=100),
+    )
+
+    # 웹 성능은 직전 대비 줄에서 떨어진 것으로 보일 수 있으니, 회귀로 세지 않은 까닭을 함께 적는다.
+    assert build_regression_judgment_line(score_result) == (
+        "회귀 판정: 접근성 -5 (평소 100) · 웹 성능 87 → 재측정 92, 89 (회귀 아님)"
+    )
+
+
 @pytest.mark.parametrize(
     "score_breakdown",
     [

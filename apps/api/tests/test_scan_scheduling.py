@@ -9,6 +9,7 @@ from aim_api.models.user import User
 from aim_api.schemas.project import ProjectUpdate
 from aim_api.services import projects as project_service
 from aim_api.services import scan_scheduling
+from aim_api.services import scenarios as scenario_service
 from pydantic import HttpUrl
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -410,11 +411,7 @@ def test_scheduled_check_run_is_not_left_behind_when_its_scenario_runs_cannot_be
     def failing_build(**_: object) -> list[ScenarioRun]:
         raise RuntimeError("scenario runs could not be built")
 
-    monkeypatch.setattr(
-        scan_scheduling.scenario_service,
-        "build_scenario_runs_for_check_run",
-        failing_build,
-    )
+    monkeypatch.setattr(scenario_service, "build_scenario_runs_for_check_run", failing_build)
 
     with pytest.raises(RuntimeError, match="could not be built"):
         scan_scheduling.create_scheduled_check_run(session, project=project, now=NOW)

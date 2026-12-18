@@ -259,6 +259,10 @@ def enqueue_scheduled_check_run(*, check_run_id: UUID) -> str:
     return scan_queue.enqueue_check_run(check_run_id=check_run_id)
 
 
+def enqueue_scheduled_scenario_run(*, scenario_run_id: UUID) -> str:
+    return scan_queue.enqueue_scenario_run(scenario_run_id=scenario_run_id)
+
+
 @celery_app.task(  # type: ignore[untyped-decorator]
     name=SCHEDULE_CHECK_RUNS_TASK_NAME,
     soft_time_limit=60,
@@ -301,8 +305,16 @@ def schedule_due_check_runs() -> dict[str, int]:
                 )
                 continue
 
+            # 프로젝트가 켰다면 검사와 함께 만들어진 시나리오 실행이 있다. 배포·수동
+            # 검사와 같은 작업으로 돌린다.
+            scenario_runs = scenario_service.list_scenario_runs_for_check_run(
+                session,
+                check_run_id=check_run.id,
+            )
             try:
                 enqueue_scheduled_check_run(check_run_id=check_run.id)
+                for scenario_run in scenario_runs:
+                    enqueue_scheduled_scenario_run(scenario_run_id=scenario_run.id)
             except scan_queue.ScanQueueUnavailableError:
                 enqueue_failed_count += 1
                 check_run_service.mark_check_run_failed(
@@ -310,6 +322,14 @@ def schedule_due_check_runs() -> dict[str, int]:
                     check_run_id=check_run.id,
                     failure_reason=SCHEDULED_CHECK_RUN_ENQUEUE_FAILED_REASON,
                 )
+                # 대기 상태로 두면 아직 도는 실행처럼 보여 다음 정기 검사가 시나리오를
+                # 건너뛴다. 이미 큐에 들어간 것은 워커가 집어도 실패 상태라 실행하지 않는다.
+                for scenario_run in scenario_runs:
+                    scenario_service.mark_scenario_run_failed(
+                        session,
+                        scenario_run_id=scenario_run.id,
+                        failure_reason=SCHEDULED_CHECK_RUN_ENQUEUE_FAILED_REASON,
+                    )
                 logger.exception(
                     SCHEDULED_CHECK_RUN_SCAN_FAILED_MESSAGE,
                     extra={
@@ -326,6 +346,7 @@ def schedule_due_check_runs() -> dict[str, int]:
                     "project_id": str(project.id),
                     "check_run_id": str(check_run.id),
                     "task_id": str(check_run.id),
+                    "scenario_run_count": len(scenario_runs),
                 },
             )
 

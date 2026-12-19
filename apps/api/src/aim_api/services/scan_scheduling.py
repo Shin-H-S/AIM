@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
+from aim_api.limits import MIN_SCAN_INTERVAL_MINUTES
 from aim_api.models.check_run import CheckRun, CheckRunStatus
 from aim_api.models.project import Project
 from aim_api.models.scenario import ScenarioRun, ScenarioRunStatus, TestScenario, TestStep
@@ -86,6 +87,15 @@ def get_project_ids_with_active_check_run(session: Session) -> set[UUID]:
     return set(session.scalars(statement))
 
 
+def effective_scan_interval_minutes(project: Project) -> int:
+    """스케줄러가 실제로 쓰는 주기 — 저장된 값이 하한보다 짧으면 하한.
+
+    API는 하한보다 짧은 주기를 받지 않는다. 그래도 하한이 생기기 전에 저장됐거나
+    API를 거치지 않고 들어온 값이 있을 수 있어, 그 값을 고쳐 쓰지 않고 읽을 때 보정한다.
+    """
+    return max(project.scan_interval_minutes, MIN_SCAN_INTERVAL_MINUTES)
+
+
 def is_project_due(
     project: Project,
     *,
@@ -96,7 +106,7 @@ def is_project_due(
         return True
 
     next_due_at = as_utc(latest_check_run_created_at) + timedelta(
-        minutes=project.scan_interval_minutes
+        minutes=effective_scan_interval_minutes(project)
     )
     return next_due_at <= as_utc(now)
 

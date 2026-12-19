@@ -216,6 +216,55 @@ def test_delete_project(client: TestClient) -> None:
     assert get_response.status_code == 404
 
 
+@pytest.mark.parametrize("minutes", [1, 29])
+def test_create_project_rejects_a_scan_interval_below_the_floor(
+    client: TestClient, minutes: int
+) -> None:
+    response = client.post(
+        "/projects",
+        json=project_payload(scan_interval_minutes=minutes),
+        headers=authenticated_headers(client),
+    )
+
+    assert response.status_code == 422
+
+
+def test_create_project_accepts_the_shortest_allowed_scan_interval(client: TestClient) -> None:
+    response = client.post(
+        "/projects",
+        json=project_payload(scan_interval_minutes=30),
+        headers=authenticated_headers(client),
+    )
+
+    assert response.status_code == 201
+    assert response.json()["scan_interval_minutes"] == 30
+
+
+def test_update_project_rejects_a_scan_interval_below_the_floor(client: TestClient) -> None:
+    headers = authenticated_headers(client)
+    project = create_project(client, headers=headers)
+
+    response = client.patch(
+        f"/projects/{project['id']}", json={"scan_interval_minutes": 29}, headers=headers
+    )
+
+    assert response.status_code == 422
+    stored = client.get(f"/projects/{project['id']}", headers=headers).json()
+    assert stored["scan_interval_minutes"] == 60
+
+
+def test_update_project_accepts_the_shortest_allowed_scan_interval(client: TestClient) -> None:
+    headers = authenticated_headers(client)
+    project = create_project(client, headers=headers)
+
+    response = client.patch(
+        f"/projects/{project['id']}", json={"scan_interval_minutes": 30}, headers=headers
+    )
+
+    assert response.status_code == 200
+    assert response.json()["scan_interval_minutes"] == 30
+
+
 def test_create_project_rejects_invalid_environment(client: TestClient) -> None:
     response = client.post(
         "/projects",

@@ -110,6 +110,8 @@ The complete MVP flow is:
 * Configure scan interval
 * Configure response-time and quality thresholds
 
+What one account can use is capped: a scan interval of at least 30 minutes, 10 projects per account, 10 scenarios per project, and 20 manual checks and 60 manual scenario runs per account per hour. Scheduled checks, deploy hooks and investigation rechecks are not counted against the hourly caps. The values live in `apps/api/src/aim_api/limits.py`. See [docs/decisions/0007-per-account-usage-limits.md](docs/decisions/0007-per-account-usage-limits.md).
+
 #### Ownership verification
 
 The first MVP should support HTML meta-tag verification.
@@ -669,6 +671,7 @@ Keep these documents current as the project evolves:
 * `docs/api/`: API contracts
 * `docs/decisions/`: meaningful architectural decisions
 * `.env.example`: required environment variables without real secrets
+* `apps/web/app/privacy/page.tsx`: the public privacy notice. It restates what the service stores, where it sends it, how long it keeps it and how to delete it. Change it in the same change that alters any of those; account deletion requests follow [docs/deployment/account-deletion.md](docs/deployment/account-deletion.md)
 
 When making an architectural decision, record:
 

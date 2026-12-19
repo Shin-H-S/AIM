@@ -50,6 +50,10 @@
 
 ## 절차 A — 데이터만 복구 (VM은 정상, 잘못된 데이터/삭제 복구)
 
+**`worker`와 `beat`를 멈춘 채로 복원한다.** 정리 작업은 데이터베이스에 기록이 없는 실행 폴더를
+지우는데([결정 0007](../decisions/0007-per-account-usage-limits.md)), 복원 도중에는 아직 들어오지 않은
+기록의 폴더가 그렇게 보일 수 있다. 아래 1단계가 둘을 멈추고 4단계가 다시 올린다.
+
 ```bash
 cd ~/AIM
 # 1) 쓰기 경로 정지 (postgres·caddy는 유지)
@@ -77,28 +81,47 @@ docker compose --env-file .env.production -f infra/compose.yaml up -d
 
 ### A-2. 아티팩트도 함께 되돌려야 할 때
 
-DB만 과거 시점으로 되돌리면 그 시점 이후 생성된 아티팩트 파일은 남아 있지만 참조하는
-레코드가 없어 고아가 되고, 반대로 되돌린 리포트가 참조하는 파일은 이미 정리됐을 수 있다.
+DB만 과거 시점으로 되돌리면 그 시점 이후 생성된 아티팩트 파일은 참조하는 레코드가 없어
+고아가 되고, 반대로 되돌린 리포트가 참조하는 파일은 이미 정리됐을 수 있다.
 근거 링크까지 복구해야 하면 아티팩트도 같은 시점 사본으로 맞춘다.
+
+고아가 된 실행 폴더는 재기동한 뒤 정리 작업이 지운다(6시간 주기). 남겨서 살펴봐야 하면 재기동
+전에 볼륨 밖으로 복사해 둔다.
 
 ```bash
 # 쓰기 경로가 멈춘 상태(위 1단계)에서 실행한다.
+# api가 멈춰 있으면 exec는 "service is not running"으로 실패하므로, 같은 볼륨을 붙인
+# 일회용 컨테이너(run --rm --no-deps)로 실행한다.
 # 아티팩트는 주간 백업이라 덤프보다 오래된 시점일 수 있다 — 어느 쪽이 기준인지 먼저 정할 것.
 ls -t ~/backups/aim/aim-artifacts-*.tar.gz | head -5
 
 # 기존 내용을 비우고 아카이브를 푼다 (파괴적 — 대상 확인 후 실행)
-docker compose --env-file .env.production -f infra/compose.yaml exec -T api \
+docker compose --env-file .env.production -f infra/compose.yaml run --rm --no-deps -T api \
   sh -c 'rm -rf /data/aim/artifacts/* /data/aim/artifacts/.[!.]*' || true
-docker compose --env-file .env.production -f infra/compose.yaml exec -T api \
+docker compose --env-file .env.production -f infra/compose.yaml run --rm --no-deps -T api \
   tar -xzf - -C /data/aim/artifacts < <최신아티팩트아카이브>
 
 # 검증: 아티팩트 레코드 수와 실제 파일 수가 근사한지
-docker compose --env-file .env.production -f infra/compose.yaml exec -T api \
+docker compose --env-file .env.production -f infra/compose.yaml run --rm --no-deps -T api \
   sh -c 'find /data/aim/artifacts -type f | wc -l'
 source <(grep -E '^POSTGRES_(USER|DB)=' .env.production)
 docker compose --env-file .env.production -f infra/compose.yaml exec -T postgres \
   psql -tA -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select count(*) from artifacts;"
 ```
+
+### A-3. 실수로 지운 프로젝트를 되살릴 때
+
+프로젝트를 지우면 기록은 바로 사라지고, 결과 파일은 정리 작업이 뒤따라 지운다(지운 지 1시간이
+지난 뒤의 첫 실행 — 늦어도 7시간쯤 뒤). 그래서 순서가 중요하다.
+
+1. **먼저 정리 작업을 멈춘다.** 파일이 아직 남아 있을 때 멈춰야 한다.
+   `docker compose --env-file .env.production -f infra/compose.yaml stop worker beat`
+2. 절차 A로 지우기 전 시점의 덤프를 복원한다. 복원은 그 시점 이후의 모든 변경을 되돌린다 —
+   다른 사용자의 것도 포함된다.
+3. 파일이 이미 지워졌다면 절차 A-2로 주간 아티팩트 아카이브에서 되찾는다. 마지막 아카이브 이후의
+   검사 결과 파일은 되찾을 수 없다(기록과 점수는 남고 근거 링크만 깨진다).
+
+그 사이 처리한 [계정 삭제 요청](account-deletion.md)이 있으면 복원한 뒤 다시 실행한다.
 
 ## 절차 B — VM 전체 유실
 
@@ -111,9 +134,11 @@ docker compose --env-file .env.production -f infra/compose.yaml exec -T postgres
    번들이 낡았거나 없으면 수동 재구성: `.env.production`(시크릿 포함),
    `deploy-token`(웹에서 재발급), `backup-par-url`(PAR 재발급), `ops-webhook`.
    크론 4줄(DB 백업·아티팩트 백업·VM 헬스·서비스 메트릭)은 vm-compose.md대로 재등록.
-3. `docker compose ... up -d` 로 기동 후 **절차 A의 2~4단계**로 오프박스 덤프 복원,
-   이어서 **절차 A-2**로 오프박스 아티팩트 아카이브 복원. 아티팩트를 건너뛰면 서비스는
-   뜨지만 과거 리포트의 근거 링크가 전부 깨진다.
+3. `docker compose ... up -d` 로 기동 후 **절차 A의 1~3단계**로 오프박스 덤프 복원,
+   이어서 **절차 A-2**로 오프박스 아티팩트 아카이브 복원, 마지막에 **절차 A의 4단계**로
+   재기동. 1단계(`worker`·`beat` 정지)를 건너뛰지 않는다 — 덤프와 아카이브가 모두 들어온
+   뒤에 워커를 올려야 정리 작업이 방금 푼 파일을 기록 없는 폴더로 보지 않는다.
+   아티팩트를 건너뛰면 서비스는 뜨지만 과거 리포트의 근거 링크가 전부 깨진다.
 4. DNS A 레코드(`qaaimsync.com`, `api`)를 새 VM IP로 변경(Cloudflare, 프록시 OFF 유지).
    Caddy가 인증서를 자동 재발급한다.
 5. 검증: 로그인 → 수동 검사 1회 완주 → Discord 알림 수신 확인.

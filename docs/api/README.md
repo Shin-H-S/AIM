@@ -63,9 +63,11 @@
 - `service_url`: HTTP/HTTPS 서비스 URL. 저장 전에 SSRF-safe 검증을 수행합니다.
 - `description`: 설명, 선택
 - `environment`: `development`, `staging`, `production`
-- `scan_interval_minutes`: 스캔 주기, 분 단위
+- `scan_interval_minutes`: 스캔 주기, 분 단위. 30 이상 43,200 이하이며 범위를 벗어나면 `422`를 반환합니다.
 - `response_time_threshold_ms`: 응답 시간 임계값
 - `quality_score_threshold`: 품질 점수 임계값, 0~100
+
+한 계정은 프로젝트를 10개까지 가질 수 있습니다. 10개가 있는 계정의 생성 요청은 `409`와 `{"detail": "Project limit reached."}`를 반환하고 프로젝트를 만들지 않습니다. 하나를 지우면 다시 만들 수 있습니다. 한도의 값과 배경은 [결정 0007](../decisions/0007-per-account-usage-limits.md)에 있습니다.
 
 ### `GET /projects`
 
@@ -132,6 +134,8 @@ worker도 실행 직전에 검증 상태를 다시 확인합니다. 큐에서 �
 
 큐 등록에 실패하면 check run을 `FAILED`로 기록하고 `503`과 `{"detail": "Scan queue is unavailable."}`를 반환합니다.
 
+한 계정이 이 API로 시작할 수 있는 검사는 1시간에 20회입니다. 넘으면 `429`와 `{"detail": "Too many requests. Try again later."}`, `Retry-After: 3600` 헤더를 반환합니다. 그 계정의 모든 프로젝트를 합쳐서 세고, 만들어진 검사가 아니라 로그인한 요청을 셉니다(검증되지 않은 프로젝트로 보낸 요청도 셉니다). 정기 검사, 배포 훅, 조사 재검사는 세지 않습니다. `RATE_LIMIT_ENABLED`가 꺼져 있으면 이 한도도 꺼집니다.
+
 현재 worker는 task를 소비하면 check run을 `RUNNING`으로 전환한 뒤 HTTP availability scanner, SSL inspection, Lighthouse mobile scan을 실행합니다. 최종 HTTP 상태가 2xx 또는 3xx이고 HTTPS 인증서가 유효하며 Lighthouse 실행이 성공하면 `COMPLETED`, timeout·connection failure·차단된 redirect·4xx·5xx·인증서 검증 실패·인증서 만료·Lighthouse 실행 실패는 `FAILED`로 기록합니다. CheckRun 생성 시 active scenario별 linked ScenarioRun도 함께 생성됩니다. scanner 결과와 해당 CheckRun에 연결된 terminal ScenarioRun 결과를 기준으로 결정론적 score와 deployment risk를 계산하고, 같은 프로젝트의 직전 terminal check run이 있으면 주요 지표 delta를 저장합니다. 회귀 여부는 직전 run과의 차이가 아니라 [평소 대비 회귀 판정](../architecture/regression-judgment.md)으로 정하며, 그 판정은 score와 함께 저장합니다.
 
 ### `GET /projects/{project_id}/check-runs`
@@ -173,6 +177,8 @@ check run 단건을 조회합니다. Polling 클라이언트는 이 API를 반�
 
 Playwright로 실행할 핵심 사용자 흐름을 정의합니다. 요청에는 scenario 정보와 1개 이상 50개 이하의 step이 필요합니다.
 
+한 프로젝트는 scenario를 10개까지 가질 수 있습니다(비활성 scenario 포함). 10개가 있는 프로젝트의 생성 요청은 `409`와 `{"detail": "Scenario limit reached."}`를 반환합니다.
+
 지원 action:
 
 - `navigate`: `target` 필수
@@ -212,6 +218,8 @@ scenario를 삭제합니다. 성공 시 `204`를 반환합니다.
 시나리오 실행 요청을 생성합니다. API는 `QUEUED` 상태의 `scenario_runs` 레코드를 저장한 뒤 Redis/Celery queue에 worker task를 등록합니다.
 
 비활성 scenario는 `409`와 `{"detail": "Scenario must be active before creating a scenario run."}`를 반환합니다. 큐 등록에 실패하면 scenario run을 `FAILED`로 기록하고 `503`과 `{"detail": "Scan queue is unavailable."}`를 반환합니다.
+
+한 계정이 이 API로 실행할 수 있는 scenario는 1시간에 60회입니다. 넘으면 check run 생성과 같은 `429` 응답을 반환합니다. 검사가 함께 돌리는 scenario 실행은 이 횟수에 세지 않습니다.
 
 ### `GET /projects/{project_id}/scenarios/{scenario_id}/runs`
 

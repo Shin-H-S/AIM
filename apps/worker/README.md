@@ -27,7 +27,7 @@ uv run celery -A aim_worker.celery_app.celery_app worker --loglevel=INFO --pool=
 uv run celery -A aim_worker.celery_app.celery_app beat --loglevel=INFO
 ```
 
-Beat는 `SCAN_SCHEDULER_INTERVAL_SECONDS`(기본 60초) 주기로 `schedule_due_check_runs` task를 실행합니다. 이 task는 정기 스캔을 활성화(`scheduled_scans_enabled`, 기본 비활성)하고 소유권이 검증된 프로젝트 중 마지막 CheckRun 이후 `scan_interval_minutes`가 경과한 프로젝트를 찾아 `trigger_source="scheduled"`인 CheckRun을 생성하고 scan queue에 등록합니다. 검증되지 않은 프로젝트는 정기 스캔 대상에서 제외되며, `QUEUED`/`RUNNING`/`ANALYZING` 상태의 CheckRun이 남아 있는 프로젝트는 중복 실행과 큐 적체를 막기 위해 건너뜁니다. queue 등록에 실패한 scheduled CheckRun은 `FAILED`로 기록됩니다. 프로젝트가 정기 검사에 시나리오 포함(`scheduled_scenarios_enabled`, 기본 비활성)을 켰다면 같은 트랜잭션에서 시나리오 실행을 함께 만들어 같은 queue에 등록합니다 — 어떤 시나리오가 들어가는지는 [docs/decisions/0006-scenarios-in-scheduled-checks.md](../../docs/decisions/0006-scenarios-in-scheduled-checks.md)에 있습니다.
+Beat는 `SCAN_SCHEDULER_INTERVAL_SECONDS`(기본 60초) 주기로 `schedule_due_check_runs` task를 실행합니다. 이 task는 정기 스캔을 활성화(`scheduled_scans_enabled`, 기본 비활성)하고 소유권이 검증된 프로젝트 중 마지막 CheckRun 이후 `scan_interval_minutes`(30분보다 짧게 저장된 값은 30분으로 읽습니다)가 경과한 프로젝트를 찾아 `trigger_source="scheduled"`인 CheckRun을 생성하고 scan queue에 등록합니다. 검증되지 않은 프로젝트는 정기 스캔 대상에서 제외되며, `QUEUED`/`RUNNING`/`ANALYZING` 상태의 CheckRun이 남아 있는 프로젝트는 중복 실행과 큐 적체를 막기 위해 건너뜁니다. queue 등록에 실패한 scheduled CheckRun은 `FAILED`로 기록됩니다. 프로젝트가 정기 검사에 시나리오 포함(`scheduled_scenarios_enabled`, 기본 비활성)을 켰다면 같은 트랜잭션에서 시나리오 실행을 함께 만들어 같은 queue에 등록합니다 — 어떤 시나리오가 들어가는지는 [docs/decisions/0006-scenarios-in-scheduled-checks.md](../../docs/decisions/0006-scenarios-in-scheduled-checks.md)에 있습니다.
 
 워커는 큐 두 개로 나뉘어 돕니다. `worker`가 `scans`(검사·시나리오)와 기본 큐(AI 리포트·알림·스케줄러·아티팩트 정리)를, `worker-agent`가 `agent`(조사)를 맡습니다.
 
@@ -48,6 +48,8 @@ Beat는 6시간마다 `purge_expired_artifacts` task도 실행합니다. 아티�
 | 일반 | 그 외 | `ARTIFACT_RETENTION_DAYS`(기본 14일) |
 
 조사가 참조한 검사를 장기 등급에 넣는 이유는, 그 근거가 사라지면 조사 결론을 나중에 다시 검증할 수 없기 때문입니다. 삭제는 **파일 → 레코드** 순서로 하며 레코드마다 커밋합니다. 반대 순서면 레코드가 사라진 뒤 파일 삭제가 실패했을 때 그 파일을 다시 찾아낼 방법이 없어 영구 고아가 됩니다. 이 순서면 중간에 실패해도 다음 실행이 같은 레코드를 다시 집어 마저 지웁니다. 한 번에 최대 `ARTIFACT_PURGE_BATCH_SIZE`(기본 500)개를 처리합니다.
+
+같은 task가 마지막에 **기록이 없는 실행 폴더**도 지웁니다. 프로젝트·시나리오·계정을 지우면 레코드는 외래 키를 따라 바로 사라지는데, 파일을 가리키던 레코드도 함께 사라져 위 단계로는 그 파일을 찾을 수 없기 때문입니다. `check-runs/<id>`와 `scenario-runs/<id>` 가운데 이름이 UUID이고, 해당 표에 그 id의 행이 없고, 폴더 안의 파일이 마지막으로 바뀐 지 1시간이 넘은 폴더가 대상입니다(워커는 파일을 먼저 쓰고 레코드를 나중에 저장합니다). 링크는 따라가지 않고, 그 종류의 표에 행이 하나도 없으면 그 종류는 건너뜁니다(빈 데이터베이스에 아티팩트 볼륨이 붙은 상황을 지우지 않기 위해서입니다). 한 번에 최대 `ARTIFACT_PURGE_BATCH_SIZE`개를 지우고, 지우지 못한 폴더가 있으면 나머지를 지운 뒤 task를 실패로 끝냅니다. 데이터베이스를 복원할 때는 이 task가 돌지 않도록 `worker`와 `beat`를 멈춥니다 — [복구 런북](../../docs/deployment/restore-runbook.md).
 
 현재 구현된 worker task는 CheckRun을 `RUNNING`으로 전환하고 HTTP availability scanner, SSL inspection, Lighthouse mobile scan을 실행합니다. ScenarioRun task는 저장된 Playwright step을 브라우저에서 순서대로 실행하고 StepResult를 기록합니다.
 

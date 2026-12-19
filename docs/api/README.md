@@ -134,7 +134,7 @@ worker도 실행 직전에 검증 상태를 다시 확인합니다. 큐에서 �
 
 큐 등록에 실패하면 check run을 `FAILED`로 기록하고 `503`과 `{"detail": "Scan queue is unavailable."}`를 반환합니다.
 
-한 계정이 이 API로 시작할 수 있는 검사는 1시간에 20회입니다. 넘으면 `429`와 `{"detail": "Too many requests. Try again later."}`, `Retry-After: 3600` 헤더를 반환합니다. 그 계정의 모든 프로젝트를 합쳐서 세고, 만들어진 검사가 아니라 로그인한 요청을 셉니다(검증되지 않은 프로젝트로 보낸 요청도 셉니다). 정기 검사, 배포 훅, 조사 재검사는 세지 않습니다. `RATE_LIMIT_ENABLED`가 꺼져 있으면 이 한도도 꺼집니다.
+한 계정이 이 API로 시작할 수 있는 검사는 1시간에 20회입니다. 넘으면 `429`와 `{"detail": "Too many requests. Try again later."}`, `Retry-After: 3600` 헤더를 반환합니다. 그 계정의 모든 프로젝트를 합쳐서 세고, 만들어진 검사가 아니라 로그인한 요청을 셉니다(검증되지 않은 프로젝트로 보낸 요청도 셉니다). 조사 요청(`POST /projects/{project_id}/check-runs/{check_run_id}/investigation`)은 검사를 다시 돌리므로 같은 20회에서 세고, 넘으면 같은 `429`를 반환합니다. 정기 검사와 배포 훅, 장애가 열려 저절로 시작되는 조사는 세지 않습니다. `RATE_LIMIT_ENABLED`가 꺼져 있으면 이 한도도 꺼집니다.
 
 현재 worker는 task를 소비하면 check run을 `RUNNING`으로 전환한 뒤 HTTP availability scanner, SSL inspection, Lighthouse mobile scan을 실행합니다. 최종 HTTP 상태가 2xx 또는 3xx이고 HTTPS 인증서가 유효하며 Lighthouse 실행이 성공하면 `COMPLETED`, timeout·connection failure·차단된 redirect·4xx·5xx·인증서 검증 실패·인증서 만료·Lighthouse 실행 실패는 `FAILED`로 기록합니다. CheckRun 생성 시 active scenario별 linked ScenarioRun도 함께 생성됩니다. scanner 결과와 해당 CheckRun에 연결된 terminal ScenarioRun 결과를 기준으로 결정론적 score와 deployment risk를 계산하고, 같은 프로젝트의 직전 terminal check run이 있으면 주요 지표 delta를 저장합니다. 회귀 여부는 직전 run과의 차이가 아니라 [평소 대비 회귀 판정](../architecture/regression-judgment.md)으로 정하며, 그 판정은 score와 함께 저장합니다.
 

@@ -110,7 +110,7 @@ The complete MVP flow is:
 * Configure scan interval
 * Configure response-time and quality thresholds
 
-What one account can use is capped: a scan interval of at least 30 minutes, 10 projects per account, 10 scenarios per project, and 20 manual checks and 60 manual scenario runs per account per hour. Scheduled checks, deploy hooks and investigation rechecks are not counted against the hourly caps. The values live in `apps/api/src/aim_api/limits.py`. See [docs/decisions/0007-per-account-usage-limits.md](docs/decisions/0007-per-account-usage-limits.md).
+What one account can use is capped: a scan interval of at least 30 minutes, 10 projects per account, 10 scenarios per project, and 20 manual checks and 60 manual scenario runs per account per hour. An investigation requested from the result page re-runs the check, so it counts toward the same 20. Scheduled checks, deploy hooks and investigations opened by an incident are not counted against the hourly caps. The values live in `apps/api/src/aim_api/limits.py`. See [docs/decisions/0007-per-account-usage-limits.md](docs/decisions/0007-per-account-usage-limits.md).
 
 #### Ownership verification
 

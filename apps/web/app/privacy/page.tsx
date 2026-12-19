@@ -20,20 +20,25 @@ import {
 // 함께 고친다. 숫자는 lib/privacyFacts.ts에서 오고 테스트가 서버 설정과 비교한다.
 // 숫자가 아닌 문장이 어디서 왔는지:
 //   저장하는 것        apps/api/src/aim_api/models/
-//   밖으로 보내는 곳   services/ai_report_narratives.py, aim_worker/agent/,
-//                      services/alert_delivery.py, services/ops_alerts.py
+//   밖으로 보내는 곳   services/ai_report_narratives.py(진단 입력은 schemas/ai_diagnosis.py),
+//                      aim_worker/agent/render.py, services/alert_delivery.py,
+//                      services/ops_alerts.py와 그것을 부르는 main.py·aim_worker/celery_app.py
 //   보관 기간          services/artifact_retention.py, scripts/backup-*.sh,
 //                      docs/deployment/restore-runbook.md
+//   서버 로그          infra/compose.yaml의 로그 설정, infra/caddy/Caddyfile(접속 기록을 켜지
+//                      않았다. 처리하지 못한 요청만 프록시가 접속 주소와 함께 남긴다)
 //   쿠키               auth_cookies.py, components/AppHeader.tsx
 //   지우는 방법        모델의 외래 키(ondelete), aim_worker/tasks.py의 정리 작업,
 //                      docs/deployment/account-deletion.md
 //
 // 코드가 아니라 운영 설정에 달린 문장도 있다. 아래를 바꾸면 이 글을 함께 고친다.
 //   서버가 있는 곳과 백업 저장소 (Oracle Cloud 도쿄)
-//   메일을 보내는 곳 (SMTP_HOST)
+//   메일을 보내는 곳 (SMTP_HOST). 보낸 메일의 사본이 보내는 계정의 보낸편지함에 남는다는
+//     문장은 Gmail의 동작에 달려 있다
 //   AI 모델을 제공하는 곳 (ANTHROPIC_API_KEY)
 //   운영자 알림이 가는 곳 (OPS_WEBHOOK_URL)
 //   서버 밖 백업의 자동 삭제 규칙, 서버 디스크 백업의 주기와 개수
+//   프록시의 접속 기록 (Caddyfile에 log를 넣으면 모든 요청의 접속 주소가 남는다)
 
 export const metadata: Metadata = {
   title: "개인정보 안내 | AIM",
@@ -72,6 +77,10 @@ export default function PrivacyPage() {
           <li>이메일 주소</li>
           <li>비밀번호. 적은 글자 그대로가 아니라 되돌릴 수 없게 바꾼 값만 저장합니다.</li>
           <li>가입한 시각, 이메일을 확인한 시각 같은 계정 상태 값</li>
+          <li>
+            가입 인증 링크와 비밀번호 재설정 링크의 기록. 링크 그대로가 아니라 되돌릴 수 없게
+            바꾼 값과 만료 시각, 쓴 시각을 저장합니다.
+          </li>
         </Group>
         <Group title="프로젝트">
           <li>이름, 서비스 주소, 설명, 환경</li>
@@ -92,6 +101,7 @@ export default function PrivacyPage() {
         </p>
         <Group title="검사 결과">
           <li>응답 코드와 응답 시간, 리다이렉트 횟수, 인증서 정보</li>
+          <li>배포 검사를 요청할 때 함께 보낸 배포 식별자 (커밋 해시 같은 값)</li>
           <li>Lighthouse 점수와 지표, 측정 원본 파일</li>
           <li>
             시나리오 단계별 결과와 오류 내용, 브라우저 콘솔 오류, 실패한 요청의 주소, 실패한
@@ -108,6 +118,10 @@ export default function PrivacyPage() {
           <li>
             접속 IP 주소는 로그인과 가입 같은 요청의 횟수를 {REQUEST_COUNT_WINDOW_SECONDS / 60}분
             단위로 세는 데 쓰고, 계정이나 프로젝트 기록에는 저장하지 않습니다.
+          </li>
+          <li>
+            서버가 요청을 처리하지 못했을 때(배포로 잠깐 끊긴 동안 등)는 그 요청의 접속 IP 주소와
+            경로, 브라우저 종류가 서버 로그에 남습니다.
           </li>
         </Group>
       </Section>
@@ -128,15 +142,18 @@ export default function PrivacyPage() {
             백업도 같은 클라우드의 저장소에 둡니다.
           </Row>
           <Row term="Google (Gmail)">
-            메일을 보낼 때 받는 주소와 메일 내용이 지나갑니다. 가입 인증 메일, 비밀번호 재설정
+            메일을 보낼 때 받는 주소와 메일 내용을 넘깁니다. 가입 인증 메일, 비밀번호 재설정
             메일, 그리고 프로젝트에서 켠 경우 장애 알림 메일(프로젝트 이름, 장애 제목과
-            요약)입니다.
+            요약)입니다. 보낸 메일의 사본은 보내는 메일 계정의 보낸편지함에 남습니다.
           </Row>
           <Row term="Anthropic (AI 모델)">
             AI 진단 글을 쓸 때 서비스 주소와 검사 결과를 보냅니다. 점수와 지적 항목, 시나리오
-            단계의 동작·대상·오류 내용, 콘솔 오류, 실패한 요청의 주소가 들어갑니다. 직접 시작한
-            검사와 배포 검사에서 보내고, 정기 검사에서는 문제가 보일 때만 보냅니다. 장애가 열리면
-            원인을 조사하면서 같은 종류의 검사 결과와 실패한 단계의 화면 캡처를 최대{" "}
+            단계의 동작·대상·오류 내용, 콘솔 오류, 실패한 요청의 주소, 배포 식별자가 들어가고,
+            검사·프로젝트·계정을 가리키는 내부 식별 번호(이름이나 이메일이 아닌 무작위 값)도 함께
+            들어갑니다. 직접 시작한 검사와 배포 검사에서 보내고, 정기 검사에서는 문제가 보일 때만
+            보냅니다. 장애가 열리거나 결과 화면에서 조사를 요청하면 원인을 조사하면서 그 검사의
+            결과에 더해 프로젝트 설정(서비스 주소, 기준값, 시나리오가 여는 주소), 최근 검사들의
+            점수와 응답 시간, 페이지 안의 링크 일부, 실패한 단계의 화면 캡처를 최대{" "}
             {MAX_SCREENSHOTS_SENT_FOR_INVESTIGATION}장 보냅니다. 계정의 이메일 주소와 비밀번호는
             보내지 않습니다.
           </Row>
@@ -146,8 +163,8 @@ export default function PrivacyPage() {
             링크가 들어갑니다.
           </Row>
           <Row term="운영자의 Discord">
-            서버가 처리하지 못한 오류가 나면 운영자에게 알림이 갑니다. 요청 경로와 오류 내용이
-            들어갑니다.
+            서버나 검사 작업에서 처리하지 못한 오류가 나면 운영자에게 알림이 갑니다. 요청 경로나
+            작업 이름, 오류 내용이 들어가고, 오류 내용에는 그때 처리하던 값이 섞일 수 있습니다.
           </Row>
         </Rows>
       </Section>
@@ -158,13 +175,23 @@ export default function PrivacyPage() {
             직접 지우거나 삭제를 요청할 때까지 둡니다.
           </Row>
           <Row term="검사 결과 파일">
-            측정 원본과 화면 캡처는 {RESULT_FILE_RETENTION_DAYS}일 뒤 지웁니다. 실패한 검사, 장애와
-            관련된 검사, 조사한 검사의 파일은 {INCIDENT_RESULT_FILE_RETENTION_DAYS}일 둡니다. 비교
-            기준으로 정해 둔 검사의 파일은 기준에서 내리거나 프로젝트를 지울 때까지 둡니다.
+            측정 원본 파일은 {RESULT_FILE_RETENTION_DAYS}일 뒤 지웁니다. 실패한 시나리오 실행의 화면
+            캡처, 그리고 실행 자체가 실패한 검사·장애가 열리거나 풀린 검사·조사한 검사(조사 중의
+            재검사 포함)의 파일은 {INCIDENT_RESULT_FILE_RETENTION_DAYS}일 둡니다. 비교 기준으로 정해
+            둔 검사의 파일은 기준에서 내리거나 프로젝트를 지울 때까지 둡니다.
           </Row>
           <Row term="메일로 보낸 링크">
             가입 인증 링크는 {EMAIL_VERIFICATION_LINK_HOURS}시간, 비밀번호 재설정 링크는{" "}
-            {PASSWORD_RESET_LINK_MINUTES}분 동안만 쓸 수 있고 한 번 쓰면 끝납니다.
+            {PASSWORD_RESET_LINK_MINUTES}분 동안만 쓸 수 있고 한 번 쓰면 끝납니다. 링크의 기록은
+            계정을 지울 때까지 둡니다.
+          </Row>
+          <Row term="보낸 메일의 사본">
+            보내는 메일 계정의 보낸편지함에 남습니다. 계정을 지울 때 가입한 주소와 프로젝트의
+            알림 주소로 보낸 메일을 함께 지웁니다.
+          </Row>
+          <Row term="운영자 알림 기록">
+            운영자의 Discord 채널에 남습니다. 계정을 지울 때 그 계정의 정보가 들어간 알림을 찾아
+            지웁니다.
           </Row>
           <Row term="로그인 상태">쓰지 않으면 길어도 {SESSION_IDLE_MINUTES}분 뒤에 풀립니다.</Row>
           <Row term="서버 로그">
@@ -210,7 +237,9 @@ export default function PrivacyPage() {
           </Row>
           <Row term="계정">
             화면에서 직접 지우는 기능은 아직 없습니다. 가입한 이메일 주소로 아래 주소에 요청하면
-            계정과 그 계정의 프로젝트를 모두 지웁니다.
+            계정과 그 계정의 프로젝트를 모두 지웁니다. 이미 밖으로 보낸 메일과 webhook 알림, AI
+            모델 제공처로 보낸 요청은 여기서 지울 수 없고, 받은 쪽에 얼마나 남는지는 그쪽에
+            달려 있습니다.
           </Row>
           <Row term="백업에 남는 사본">
             지운 뒤에도 백업에는 위에 적은 기간 동안 남아 있습니다. 서버 밖의 백업은 아직

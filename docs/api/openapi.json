@@ -2206,7 +2206,7 @@
           "scan_interval_minutes": {
             "default": 60,
             "maximum": 43200.0,
-            "minimum": 1.0,
+            "minimum": 30.0,
             "title": "Scan Interval Minutes",
             "type": "integer"
           },
@@ -2494,7 +2494,7 @@
             "anyOf": [
               {
                 "maximum": 43200.0,
-                "minimum": 1.0,
+                "minimum": 30.0,
                 "type": "integer"
               },
               {

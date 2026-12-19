@@ -22,6 +22,12 @@ import {
 } from "@/lib/api";
 import { hasSession, notifySessionChanged } from "@/lib/auth";
 import { formatNullableDateTime } from "@/lib/format";
+import {
+  MAX_PROJECTS_PER_ACCOUNT,
+  MAX_SCAN_INTERVAL_MINUTES,
+  MIN_SCAN_INTERVAL_MINUTES,
+  parseScanIntervalMinutes
+} from "@/lib/limits";
 import { isHttpUrl, movesToAnotherHost, normalizeServiceUrl } from "@/lib/serviceUrl";
 import { LoginRequiredNotice, Metric, Notice } from "@/components/ui";
 
@@ -47,6 +53,7 @@ type SubmitState =
   | "success"
   | "verification-reset"
   | "invalid"
+  | "limit-reached"
   | "unauthorized"
   | "not-found"
   | "unavailable";
@@ -441,8 +448,8 @@ function DangerZone({
     <aside className="rounded-3xl border border-rose-200 dark:border-rose-900 bg-rose-50/60 dark:bg-rose-950/40 p-6">
       <h2 className="text-2xl font-bold text-rose-800 dark:text-rose-300">프로젝트 삭제</h2>
       <p className="mt-2 text-sm leading-6 text-slate-500 dark:text-slate-400">
-        프로젝트와 검사, 시나리오, 산출물 메타데이터, 알림 기록이 모두 삭제되며 되돌릴
-        수 없습니다.
+        프로젝트와 검사, 시나리오, 검사 결과 파일, 알림 기록이 모두 삭제되며 되돌릴 수
+        없습니다.
       </p>
 
       <label className="mt-5 block" htmlFor="delete_confirm_name">
@@ -577,7 +584,8 @@ function ProjectForm({
 
         <div className="grid gap-4 md:grid-cols-3">
           <TextField
-            label="검사 주기"
+            label={`검사 주기 (${MIN_SCAN_INTERVAL_MINUTES}분 이상)`}
+            min={MIN_SCAN_INTERVAL_MINUTES}
             name="scan_interval_minutes"
             onChange={(value) => onChange({ ...form, scanIntervalMinutes: value })}
             placeholder="60"
@@ -1126,6 +1134,7 @@ function VerifyActionNotice({ verifyActionState }: { verifyActionState: VerifyAc
 function TextField({
   hint,
   label,
+  min = 0,
   name,
   onChange,
   placeholder,
@@ -1137,6 +1146,8 @@ function TextField({
   /** 입력 아래에 띄우는 경고. null이면 알림 영역만 비워 두고, 생략하면 영역 자체가 없다. */
   hint?: string | null;
   label: string;
+  /** 숫자 입력란이 받는 가장 작은 값. 브라우저가 제출 전에 이 값보다 작은 입력을 막는다. */
+  min?: number;
   name: string;
   onChange: (value: string) => void;
   placeholder: string;
@@ -1156,7 +1167,7 @@ function TextField({
             aria-describedby={hint ? hintId : undefined}
             className="min-w-0 flex-1 bg-transparent px-4 py-3 text-sm text-slate-900 dark:text-white outline-none placeholder:text-slate-400 dark:placeholder:text-slate-500"
             id={name}
-            min={type === "number" ? 0 : undefined}
+            min={type === "number" ? min : undefined}
             onChange={(event) => onChange(event.target.value)}
             placeholder={placeholder}
             required={required}
@@ -1350,9 +1361,12 @@ function buildProjectPayload(
     };
   }
 
-  const scanIntervalMinutes = parseIntegerInRange(form.scanIntervalMinutes, 1, 43_200);
+  const scanIntervalMinutes = parseScanIntervalMinutes(form.scanIntervalMinutes);
   if (scanIntervalMinutes === null) {
-    return { ok: false, message: "Scan interval은 1분 이상 43,200분 이하의 정수여야 합니다." };
+    return {
+      ok: false,
+      message: `Scan interval은 ${MIN_SCAN_INTERVAL_MINUTES}분 이상 ${MAX_SCAN_INTERVAL_MINUTES.toLocaleString("ko-KR")}분 이하의 정수여야 합니다.`
+    };
   }
 
   const responseTimeThresholdMs = parseIntegerInRange(form.responseTimeThresholdMs, 1, 600_000);
@@ -1406,6 +1420,7 @@ const projectMutationMessage: Record<
 > = {
   invalid:
     "프로젝트 정보를 저장하지 못했습니다. URL이 허용되지 않았거나 입력값이 범위를 벗어났습니다.",
+  "limit-reached": `한 계정에 프로젝트는 ${MAX_PROJECTS_PER_ACCOUNT}개까지 만들 수 있습니다. 쓰지 않는 프로젝트를 삭제한 뒤 다시 시도하세요.`,
   unauthorized: "로그인 세션이 만료되었습니다. 다시 로그인하세요.",
   "not-found": "프로젝트를 찾을 수 없습니다. 대시보드에서 다시 선택하세요.",
   unavailable: "저장에 실패했습니다. 잠시 후 다시 시도하세요."

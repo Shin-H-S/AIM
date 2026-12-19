@@ -25,14 +25,19 @@ export default function Home() {
       <CtaBand />
       <footer className="mx-auto flex w-full max-w-6xl flex-wrap justify-between gap-4 px-6 pb-12 pt-9 text-sm text-slate-600 dark:text-slate-400">
         <span>AIM — AI Quality Monitor</span>
-        <a
-          className="transition hover:text-cyan-700"
-          href="https://github.com/Shin-H-S/AIM"
-          rel="noreferrer"
-          target="_blank"
-        >
-          GitHub에서 소스 보기
-        </a>
+        <div className="flex flex-wrap gap-x-6 gap-y-2">
+          <Link className="transition hover:text-cyan-700" href="/privacy">
+            개인정보 안내
+          </Link>
+          <a
+            className="transition hover:text-cyan-700"
+            href="https://github.com/Shin-H-S/AIM"
+            rel="noreferrer"
+            target="_blank"
+          >
+            GitHub에서 소스 보기
+          </a>
+        </div>
       </footer>
     </main>
   );

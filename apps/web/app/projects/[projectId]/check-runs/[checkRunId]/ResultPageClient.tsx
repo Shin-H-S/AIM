@@ -228,6 +228,10 @@ export function ResultPageClient({
       setInvestigationState("unauthorized");
       return;
     }
+    if (requestResult.state === "rate-limited") {
+      setInvestigationState("rate-limited");
+      return;
+    }
     if (requestResult.state !== "accepted") {
       setInvestigationState("error");
       return;

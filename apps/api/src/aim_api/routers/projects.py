@@ -37,6 +37,13 @@ def unsafe_service_url() -> HTTPException:
     )
 
 
+def project_limit_reached() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="Project limit reached.",
+    )
+
+
 def baseline_check_run_not_found() -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
@@ -79,6 +86,8 @@ def create_project(
         project = project_service.create_project(session, owner_id=current_user.id, payload=payload)
     except UrlValidationError as exc:
         raise unsafe_service_url() from exc
+    except project_service.ProjectLimitReachedError as exc:
+        raise project_limit_reached() from exc
 
     return ProjectRead.model_validate(project)
 

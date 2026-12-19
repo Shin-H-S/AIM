@@ -10,6 +10,7 @@ from aim_api.dependencies import get_current_user
 from aim_api.models.agent_investigation import AgentInvestigation
 from aim_api.models.check_run import CheckRunStatus
 from aim_api.models.user import User
+from aim_api.routers.check_runs import manual_check_run_rate_limit
 from aim_api.schemas.agent_investigation import (
     AgentInvestigationEnqueueRead,
     AgentInvestigationFeedbackWrite,
@@ -119,6 +120,9 @@ def get_agent_investigation(
     "",
     response_model=AgentInvestigationEnqueueRead,
     status_code=status.HTTP_202_ACCEPTED,
+    # 조사는 검사를 다시 돌린다. 직접 시작하는 검사와 같은 한도에서 센다 — 따로 세면
+    # 그 한도를 다 쓴 계정이 이 길로 검사를 계속 시작할 수 있다.
+    dependencies=[Depends(manual_check_run_rate_limit)],
 )
 def request_agent_investigation(
     project_id: UUID,

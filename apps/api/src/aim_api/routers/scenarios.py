@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from aim_api.database import get_db
 from aim_api.dependencies import get_current_user
+from aim_api.limits import MANUAL_RUN_WINDOW_SECONDS, MAX_MANUAL_SCENARIO_RUNS_PER_HOUR
 from aim_api.models.scenario import ScenarioRun, TestScenario
 from aim_api.models.user import User
 from aim_api.schemas.scenario import (
@@ -19,8 +20,17 @@ from aim_api.schemas.scenario import (
 from aim_api.services import projects as project_service
 from aim_api.services import scan_queue
 from aim_api.services import scenarios as scenario_service
+from aim_api.services.rate_limit import account_rate_limited
 
 router = APIRouter(prefix="/projects/{project_id}/scenarios", tags=["scenarios"])
+
+# 시나리오 하나만 따로 실행하는 길의 계정당 한도. 수동 검사만 막으면 이 길로 같은 큐를
+# 채울 수 있다. 검사에 딸려 도는 시나리오는 그 검사 한 번으로 세고 여기서는 세지 않는다.
+manual_scenario_run_rate_limit = account_rate_limited(
+    "manual-scenario-run",
+    limit=MAX_MANUAL_SCENARIO_RUNS_PER_HOUR,
+    window_seconds=MANUAL_RUN_WINDOW_SECONDS,
+)
 
 
 def project_not_found() -> HTTPException:
@@ -210,6 +220,7 @@ def delete_scenario(
     "/{scenario_id}/runs",
     response_model=ScenarioRunRead,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(manual_scenario_run_rate_limit)],
 )
 def create_scenario_run(
     project_id: UUID,

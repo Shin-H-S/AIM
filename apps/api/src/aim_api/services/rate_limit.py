@@ -2,12 +2,14 @@ import logging
 import time
 from collections.abc import Callable
 from functools import lru_cache
-from typing import Protocol
+from typing import Annotated, Protocol
 
 import redis
-from fastapi import HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request, status
 
 from aim_api.config import get_settings
+from aim_api.dependencies import get_current_user
+from aim_api.models.user import User
 from aim_api.services.ops_alerts import notify_ops_in_background
 
 logger = logging.getLogger(__name__)
@@ -63,7 +65,7 @@ class RedisRateLimiter:
                 notify_ops_in_background(
                     title="Rate limiter fail-open",
                     detail=(
-                        "Redis is unreachable, so per-IP rate limits are not enforced — "
+                        "Redis is unreachable, so rate limits are not enforced — "
                         "login/signup endpoints accept unlimited attempts until it recovers."
                     ),
                 )
@@ -73,7 +75,7 @@ class RedisRateLimiter:
             self._outage_notified = False
             notify_ops_in_background(
                 title="Rate limiter recovered",
-                detail="Redis is reachable again; per-IP rate limits are enforced.",
+                detail="Redis is reachable again; rate limits are enforced.",
             )
 
         return int(count) <= limit
@@ -115,6 +117,45 @@ def rate_limited(
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many requests. Try again in a moment.",
+            headers={"Retry-After": str(window_seconds)},
+        )
+
+    return dependency
+
+
+def account_rate_limited(
+    scope: str,
+    *,
+    limit: int,
+    window_seconds: int,
+) -> Callable[[User], None]:
+    """지정한 스코프에 계정당 fixed-window 한도를 거는 FastAPI 의존성을 만든다.
+
+    로그인한 뒤의 한도는 주소가 아니라 계정으로 센다. 주소로 세면 같은 계정이 주소를
+    바꿔 가며 피할 수 있고, 주소 하나를 함께 쓰는 다른 계정이 덩달아 막힌다.
+
+    DB의 실행 기록을 세지 않는 이유: 그 기록은 프로젝트나 시나리오를 지우면 함께
+    지워진다. 기록으로 세면 지우고 다시 만드는 것만으로 횟수가 0으로 돌아간다.
+
+    Redis에 닿지 못하면 이 한도도 통과시킨다(RedisRateLimiter). 검사를 큐에 넣는 것도
+    같은 Redis를 쓰므로, 그동안에는 어차피 검사가 시작되지 않는다.
+
+    로그인하지 않은 요청은 get_current_user에서 401로 끝나 횟수에 들지 않는다. 창은
+    첫 요청부터 window_seconds 동안이고, Retry-After는 남은 시간이 아니라 그 상한이다.
+    """
+
+    def dependency(current_user: Annotated[User, Depends(get_current_user)]) -> None:
+        settings = get_settings()
+        if not settings.rate_limit_enabled:
+            return
+
+        key = f"{RATE_LIMIT_KEY_PREFIX}:{scope}:account:{current_user.id}"
+        if get_rate_limiter().hit(key=key, limit=limit, window_seconds=window_seconds):
+            return
+
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many requests. Try again later.",
             headers={"Retry-After": str(window_seconds)},
         )
 

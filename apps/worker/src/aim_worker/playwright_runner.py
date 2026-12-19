@@ -1,6 +1,6 @@
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Literal, Protocol
 from urllib.parse import urlsplit
@@ -12,7 +12,7 @@ from playwright.sync_api import Browser, ConsoleMessage, Playwright, Request, sy
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from aim_worker.browser_egress import DESTINATION_NOT_ALLOWED, BrowserEgressProxy
-from aim_worker.scenario_secrets import resolve_secret_references
+from aim_worker.scenario_secrets import ScenarioSecrets
 
 DEFAULT_STEP_TIMEOUT_MS = 10_000
 BODY_SELECTOR = "body"
@@ -168,7 +168,12 @@ def mask_secret_values(text: str) -> str:
     return SECRET_VALUE_PATTERN.sub(r"\1\2[masked]", masked_text)
 
 
-def sanitize_evidence_url(url: str | None) -> str | None:
+# 증거로 남길 글에서 비밀값을 가리는 함수. 기본은 이름을 보고 가리는 mask_secret_values이고,
+# 시나리오 실행은 그 앞에 자기가 푼 비밀값을 가리는 단계를 붙여 넘긴다.
+TextMask = Callable[[str], str]
+
+
+def sanitize_evidence_url(url: str | None, mask_text: TextMask = mask_secret_values) -> str | None:
     if url is None:
         return None
     if not url.startswith(("http://", "https://")):
@@ -179,7 +184,7 @@ def sanitize_evidence_url(url: str | None) -> str | None:
     except UrlValidationError:
         return BLOCKED_URL_PLACEHOLDER
 
-    return mask_secret_values(url)
+    return mask_text(url)
 
 
 def handle_browser_request(route: RouteProtocol, request: RequestProtocol) -> None:
@@ -197,6 +202,7 @@ def collect_console_error(
     console_errors: list[ConsoleErrorEvidence],
     message: ConsoleMessageProtocol,
     restore_error_text: ErrorTextRestorer = keep_error_text,
+    mask_text: TextMask = mask_secret_values,
 ) -> None:
     if message.type != "error":
         return
@@ -208,8 +214,8 @@ def collect_console_error(
     console_errors.append(
         ConsoleErrorEvidence(
             level=message.type,
-            message=mask_secret_values(restore_error_text(message.text, source_url)),
-            source_url=sanitize_evidence_url(source_url),
+            message=mask_text(restore_error_text(message.text, source_url)),
+            source_url=sanitize_evidence_url(source_url, mask_text),
             line_number=line_number if isinstance(line_number, int) else None,
             column_number=column_number if isinstance(column_number, int) else None,
         )
@@ -225,17 +231,16 @@ def collect_network_failure(
     network_failures: list[NetworkFailureEvidence],
     request: RequestProtocol,
     restore_error_text: ErrorTextRestorer = keep_error_text,
+    mask_text: TextMask = mask_secret_values,
 ) -> None:
     if request.failure in CLIENT_ABORTED_FAILURE_TEXTS:
         return
 
-    sanitized_url = sanitize_evidence_url(request.url)
+    sanitized_url = sanitize_evidence_url(request.url, mask_text)
     failure_text = (
         "Blocked unsafe request URL."
         if sanitized_url == BLOCKED_URL_PLACEHOLDER
-        else mask_secret_values(
-            restore_error_text(request.failure or "Request failed.", request.url)
-        )
+        else mask_text(restore_error_text(request.failure or "Request failed.", request.url))
     )
     network_failures.append(
         NetworkFailureEvidence(
@@ -271,7 +276,9 @@ def wait_until(page: PageProtocol, condition: Callable[[], bool], *, timeout_ms:
     return True
 
 
-def execute_step(page: PageProtocol, step: TestStep) -> None:
+def execute_step(
+    page: PageProtocol, step: TestStep, secrets: ScenarioSecrets | None = None
+) -> None:
     timeout_ms = step_timeout_ms(step)
 
     match step.action:
@@ -288,8 +295,11 @@ def execute_step(page: PageProtocol, step: TestStep) -> None:
             if step.target is None or step.value is None:
                 raise RuntimeError("fill step requires target and value.")
             # DB에는 {{secret:NAME}} 참조만 저장되고 실제 값은 실행 시점에만 주입된다.
+            # 비밀값 없이 불린 실행(어느 프로젝트의 것도 아닌 실행)은 참조를 풀지 못한다.
+            if secrets is None:
+                secrets = ScenarioSecrets(None)
             page.locator(step.target).fill(
-                resolve_secret_references(step.value),
+                secrets.resolve_references(step.value),
                 timeout=timeout_ms,
             )
         case "wait":
@@ -352,7 +362,9 @@ PAGE_LINKS_SCRIPT = """() => Array.from(document.querySelectorAll('a[href]'))
 MAX_PAGE_LINKS = 20
 
 
-def capture_page_links(page: PageProtocol) -> list[PageLinkEvidence]:
+def capture_page_links(
+    page: PageProtocol, mask_text: TextMask = mask_secret_values
+) -> list[PageLinkEvidence]:
     """실패 시점 페이지의 같은 오리진 링크를 모은다. 실패해도 조사를 막지 않는다."""
     try:
         raw = page.evaluate(PAGE_LINKS_SCRIPT)
@@ -390,8 +402,8 @@ def capture_page_links(page: PageProtocol) -> list[PageLinkEvidence]:
         normalized_text = " ".join(text.split())[:80] if isinstance(text, str) else ""
         links.append(
             PageLinkEvidence(
-                path=mask_secret_values(path),
-                text=mask_secret_values(normalized_text),
+                path=mask_text(path),
+                text=mask_text(normalized_text),
             )
         )
         if len(links) >= MAX_PAGE_LINKS:
@@ -468,6 +480,7 @@ def execute_steps_on_page(
     steps: Sequence[TestStep],
     step_executor: Callable[[PageProtocol, TestStep], None] = execute_step,
     restore_error_text: ErrorTextRestorer = keep_error_text,
+    mask_text: TextMask = mask_secret_values,
 ) -> ScenarioExecutionResult:
     step_results: list[ExecutedStepResult] = []
     first_critical_failure: str | None = None
@@ -486,7 +499,7 @@ def execute_steps_on_page(
             finished_at = datetime.now(UTC)
             error_message = step_error_message(exc, restore_error_text)
             failure_screenshot = capture_failure_screenshot(page)
-            page_links = tuple(capture_page_links(page))
+            page_links = tuple(capture_page_links(page, mask_text))
             step_results.append(
                 failed_step_result(
                     step=step,
@@ -533,7 +546,63 @@ def launch_browser(playwright: Playwright, egress: BrowserEgressProxy) -> Browse
     )
 
 
-def run_playwright_scenario(steps: Sequence[TestStep]) -> ScenarioExecutionResult:
+def mask_resolved_secrets(
+    result: ScenarioExecutionResult, secrets: ScenarioSecrets
+) -> ScenarioExecutionResult:
+    """이 실행이 푼 비밀값이 결과의 글(오류, 콘솔, 요청, 링크)에 들어 있으면 가린다.
+
+    브라우저는 실패한 fill의 호출 기록에 넣으려던 값을 적고, 페이지는 입력받은 값을 콘솔·요청
+    주소·링크에 실을 수 있다. 스크린샷은 가리지 못한다.
+    """
+
+    def hide(text: str | None) -> str | None:
+        return None if text is None else secrets.mask(text)
+
+    return ScenarioExecutionResult(
+        is_successful=result.is_successful,
+        failure_reason=hide(result.failure_reason),
+        step_results=[
+            replace(
+                step_result,
+                error_message=hide(step_result.error_message),
+                page_links=tuple(
+                    PageLinkEvidence(path=secrets.mask(link.path), text=secrets.mask(link.text))
+                    for link in step_result.page_links
+                ),
+            )
+            for step_result in result.step_results
+        ],
+        console_errors=[
+            replace(error, message=secrets.mask(error.message), source_url=hide(error.source_url))
+            for error in result.console_errors
+        ],
+        network_failures=[
+            replace(
+                failure,
+                request_url=secrets.mask(failure.request_url),
+                failure_text=hide(failure.failure_text),
+            )
+            for failure in result.network_failures
+        ],
+    )
+
+
+def run_playwright_scenario(
+    steps: Sequence[TestStep], *, project_id: UUID | None = None
+) -> ScenarioExecutionResult:
+    """steps를 브라우저에서 실행한다. 비밀값 참조는 project_id의 것만 풀고, 없으면 풀지 않는다."""
+    secrets = ScenarioSecrets(project_id)
+    console_errors: list[ConsoleErrorEvidence] = []
+    network_failures: list[NetworkFailureEvidence] = []
+
+    def run_step(page: PageProtocol, step: TestStep) -> None:
+        execute_step(page, step, secrets)
+
+    def mask_text(text: str) -> str:
+        # 이 실행이 푼 비밀값을 먼저 가린다. 이름을 보고 가리는 쪽은 값을 공백이나 &에서 끊어서,
+        # 순서가 반대면 그런 글자가 든 값의 뒷부분이 남는다.
+        return mask_secret_values(secrets.mask(text))
+
     with BrowserEgressProxy() as egress, sync_playwright() as playwright:
         browser = launch_browser(playwright, egress)
         try:
@@ -542,28 +611,36 @@ def run_playwright_scenario(steps: Sequence[TestStep]) -> ScenarioExecutionResul
             # 요청을 끊는다(자격 증명이 든 URL 등).
             context.route("**/*", handle_browser_request)
             page = context.new_page()
-            console_errors: list[ConsoleErrorEvidence] = []
-            network_failures: list[NetworkFailureEvidence] = []
 
             def on_console_message(message: ConsoleMessage) -> None:
-                collect_console_error(console_errors, message, egress.restore_error_text)
+                collect_console_error(console_errors, message, egress.restore_error_text, mask_text)
 
             def on_request_failed(request: Request) -> None:
-                collect_network_failure(network_failures, request, egress.restore_error_text)
+                collect_network_failure(
+                    network_failures, request, egress.restore_error_text, mask_text
+                )
 
             page.on("console", on_console_message)
             page.on("requestfailed", on_request_failed)
             execution_result = execute_steps_on_page(
                 page=page,
                 steps=steps,
+                step_executor=run_step,
                 restore_error_text=egress.restore_error_text,
-            )
-            return ScenarioExecutionResult(
-                is_successful=execution_result.is_successful,
-                failure_reason=execution_result.failure_reason,
-                step_results=execution_result.step_results,
-                console_errors=console_errors,
-                network_failures=network_failures,
+                mask_text=mask_text,
             )
         finally:
             browser.close()
+
+    # 단계 오류처럼 위의 가림을 거치지 않는 글이 있어서 결과 전체를 한 번 더 가린다. 브라우저가
+    # 닫힌 뒤에 하므로, 닫히는 동안 들어온 증거도 빠지지 않는다.
+    return mask_resolved_secrets(
+        ScenarioExecutionResult(
+            is_successful=execution_result.is_successful,
+            failure_reason=execution_result.failure_reason,
+            step_results=execution_result.step_results,
+            console_errors=console_errors,
+            network_failures=network_failures,
+        ),
+        secrets,
+    )

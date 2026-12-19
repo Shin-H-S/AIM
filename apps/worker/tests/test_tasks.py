@@ -898,7 +898,12 @@ def test_run_scenario_run_records_successful_execution(
     scenario_run = create_scenario_run(session, status=ScenarioRunStatus.QUEUED)
     step = session.scalars(select(TestStep)).one()
 
-    def fake_run_playwright_scenario(steps: list[TestStep]) -> ScenarioExecutionResult:
+    def fake_run_playwright_scenario(
+        steps: list[TestStep],
+        *,
+        project_id: UUID | None,
+    ) -> ScenarioExecutionResult:
+        _ = project_id
         assert [scenario_step.id for scenario_step in steps] == [step.id]
         return ScenarioExecutionResult(
             is_successful=True,
@@ -966,7 +971,12 @@ def test_run_scenario_run_records_failed_execution(
     scenario_run = create_scenario_run(session, status=ScenarioRunStatus.QUEUED)
     step = session.scalars(select(TestStep)).one()
 
-    def fake_run_playwright_scenario(steps: list[TestStep]) -> ScenarioExecutionResult:
+    def fake_run_playwright_scenario(
+        steps: list[TestStep],
+        *,
+        project_id: UUID | None,
+    ) -> ScenarioExecutionResult:
+        _ = project_id
         assert [scenario_step.id for scenario_step in steps] == [step.id]
         return ScenarioExecutionResult(
             is_successful=False,
@@ -1024,7 +1034,12 @@ def test_run_scenario_run_refreshes_linked_check_run_score(
         select(TestStep).where(TestStep.scenario_id == scenario_run.scenario_id)
     ).one()
 
-    def fake_run_playwright_scenario(steps: list[TestStep]) -> ScenarioExecutionResult:
+    def fake_run_playwright_scenario(
+        steps: list[TestStep],
+        *,
+        project_id: UUID | None,
+    ) -> ScenarioExecutionResult:
+        _ = project_id
         assert [scenario_step.id for scenario_step in steps] == [step.id]
         return ScenarioExecutionResult(
             is_successful=False,
@@ -1063,14 +1078,60 @@ def test_run_scenario_run_refreshes_linked_check_run_score(
     assert ai_report.gate_reason == "Expected element was not found."
 
 
+def test_run_scenario_run_runs_the_steps_as_the_project_that_owns_the_scenario(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """실행기는 넘겨받은 프로젝트의 비밀값만 fill에 쓴다. 그 프로젝트는 단계를 쓴 쪽이다."""
+    scenario_run = create_scenario_run(session, status=ScenarioRunStatus.QUEUED)
+    scenario_project_id = scenario_run.project_id
+    other_project = Project(
+        owner_id=scenario_run.requested_by_id,
+        name="Another project",
+        service_url="https://other.example.com",
+        environment="production",
+    )
+    session.add(other_project)
+    session.flush()
+    # 실행 기록이 다른 프로젝트를 가리키더라도 단계의 주인은 바뀌지 않는다.
+    scenario_run.project_id = other_project.id
+    session.commit()
+    received_project_ids: list[UUID | None] = []
+
+    def fake_run_playwright_scenario(
+        steps: list[TestStep],
+        *,
+        project_id: UUID | None,
+    ) -> ScenarioExecutionResult:
+        _ = steps
+        received_project_ids.append(project_id)
+        return ScenarioExecutionResult(
+            is_successful=True,
+            failure_reason=None,
+            step_results=[],
+            console_errors=[],
+            network_failures=[],
+        )
+
+    monkeypatch.setattr(tasks, "run_playwright_scenario", fake_run_playwright_scenario)
+
+    tasks.run_scenario_run.run(str(scenario_run.id))
+
+    assert received_project_ids == [scenario_project_id]
+
+
 def test_run_scenario_run_records_unexpected_runner_failure(
     session: Session,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     scenario_run = create_scenario_run(session, status=ScenarioRunStatus.QUEUED)
 
-    def fake_run_playwright_scenario(steps: list[TestStep]) -> ScenarioExecutionResult:
-        _ = steps
+    def fake_run_playwright_scenario(
+        steps: list[TestStep],
+        *,
+        project_id: UUID | None,
+    ) -> ScenarioExecutionResult:
+        _ = steps, project_id
         raise RuntimeError("browser crashed")
 
     monkeypatch.setattr(tasks, "run_playwright_scenario", fake_run_playwright_scenario)

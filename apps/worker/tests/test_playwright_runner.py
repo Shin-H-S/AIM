@@ -1,12 +1,14 @@
 import contextlib
 from collections.abc import Callable
+from pathlib import Path
 from typing import Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
+from aim_api.config import Settings
 from aim_api.models.scenario import StepResultStatus, TestStep
 from aim_api.url_validation import UrlValidationError
-from aim_worker import playwright_runner
+from aim_worker import playwright_runner, scenario_secrets
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from socks_client import browser_can_reach
 
@@ -697,3 +699,346 @@ def test_failed_step_carries_page_links() -> None:
     failed = result.step_results[0]
     assert failed.status == StepResultStatus.FAILED
     assert [(link.path, link.text) for link in failed.page_links] == [("/login", "로그인")]
+
+
+# 비밀값은 프로젝트마다 따로 등록한다: 파일의 "<프로젝트 id>.<이름>=<값>" 줄.
+PROJECT = UUID("11111111-2222-4333-8444-555555555555")
+SECRET_NOT_CONFIGURED = "Scenario secret LOGIN_PASSWORD is not configured for this project."
+
+
+@pytest.fixture(autouse=True)
+def without_secrets_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        scenario_secrets,
+        "get_settings",
+        lambda: Settings(scenario_secrets_file=None),
+    )
+
+
+def register_secrets(monkeypatch: pytest.MonkeyPatch, path: Path, content: str) -> None:
+    path.write_text(content, encoding="utf-8")
+    monkeypatch.setattr(
+        scenario_secrets,
+        "get_settings",
+        lambda: Settings(scenario_secrets_file=str(path)),
+    )
+
+
+class ListeningPage(FakePage):
+    """실행기가 붙인 콘솔·요청 수신기를 기억해 두고, 시험이 정한 때에 알린다."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._listeners: dict[str, Callable[[object], None]] = {}
+
+    def on(self, event: str, listener: Callable[[object], None]) -> None:
+        self._listeners[event] = listener
+
+    def emit(self, event: str, payload: object) -> None:
+        self._listeners[event](payload)
+
+
+def run_scenario_in_fake_browser(
+    monkeypatch: pytest.MonkeyPatch,
+    browser: FakeBrowser,
+    steps: list[TestStep],
+    *,
+    project_id: UUID | None = None,
+) -> playwright_runner.ScenarioExecutionResult:
+    class FakeChromium:
+        def launch(self, *, headless: bool, args: list[str]) -> FakeBrowser:
+            _ = headless, args
+            return browser
+
+    class FakePlaywright:
+        chromium = FakeChromium()
+
+    monkeypatch.setattr(
+        playwright_runner,
+        "sync_playwright",
+        lambda: contextlib.nullcontext(FakePlaywright()),
+    )
+    monkeypatch.setattr(playwright_runner, "validate_service_url", lambda _: None)
+    return playwright_runner.run_playwright_scenario(steps, project_id=project_id)
+
+
+def fill_password_step() -> TestStep:
+    return make_step(
+        order=1,
+        action="fill",
+        target="#password",
+        value="{{secret:LOGIN_PASSWORD}}",
+    )
+
+
+def test_scenario_fills_a_secret_registered_for_its_project(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    register_secrets(
+        monkeypatch,
+        tmp_path / "secrets.env",
+        "11111111-2222-4333-8444-555555555555.LOGIN_PASSWORD=s3cret-value\n",
+    )
+    page = ListeningPage()
+    page.locators["#password"] = FakeLocator(selector="#password")
+
+    result = run_scenario_in_fake_browser(
+        monkeypatch,
+        FakeBrowser(page),
+        [fill_password_step()],
+        project_id=PROJECT,
+    )
+
+    assert result.is_successful is True
+    assert page.locators["#password"].fills == [("s3cret-value", 10_000)]
+
+
+@pytest.mark.parametrize(
+    ("registered", "project_id"),
+    [
+        pytest.param(
+            "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.LOGIN_PASSWORD=theirs\n",
+            PROJECT,
+            id="registered for another project",
+        ),
+        pytest.param("LOGIN_PASSWORD=shared\n", PROJECT, id="registered without a project id"),
+        pytest.param(
+            "11111111-2222-4333-8444-555555555555.LOGIN_PASSWORD=ours\n",
+            None,
+            id="the run has no project",
+        ),
+    ],
+)
+def test_scenario_fills_nothing_when_the_secret_is_not_its_projects(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    registered: str,
+    project_id: UUID | None,
+) -> None:
+    register_secrets(monkeypatch, tmp_path / "secrets.env", registered)
+    page = ListeningPage()
+    page.locators["#password"] = FakeLocator(selector="#password")
+
+    result = run_scenario_in_fake_browser(
+        monkeypatch,
+        FakeBrowser(page),
+        [fill_password_step()],
+        project_id=project_id,
+    )
+
+    assert result.is_successful is False
+    assert result.failure_reason == SECRET_NOT_CONFIGURED
+    assert result.step_results[0].error_message == SECRET_NOT_CONFIGURED
+    assert page.locators["#password"].fills == []
+
+
+class DisabledField(FakeLocator):
+    """찾았지만 입력할 수 없는 입력란. Playwright는 넣으려던 값을 오류의 호출 기록에 적는다."""
+
+    def fill(self, value: str, *, timeout: int) -> None:
+        raise PlaywrightTimeoutError(
+            f"Locator.fill: Timeout {timeout}ms exceeded.\n"
+            "Call log:\n"
+            f'  - waiting for locator("{self.selector}")\n'
+            '    - locator resolved to <input disabled id="password"/>\n'
+            f'    - fill("{value}")\n'
+            "  - attempting fill action"
+        )
+
+
+def test_failed_fill_leaves_no_secret_in_the_result(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    register_secrets(
+        monkeypatch,
+        tmp_path / "secrets.env",
+        "11111111-2222-4333-8444-555555555555.LOGIN_PASSWORD=s3cret-value\n",
+    )
+    page = ListeningPage()
+    page.locators["#password"] = DisabledField(selector="#password")
+
+    result = run_scenario_in_fake_browser(
+        monkeypatch,
+        FakeBrowser(page),
+        [fill_password_step()],
+        project_id=PROJECT,
+    )
+
+    expected_error = (
+        "Locator.fill: Timeout 10000ms exceeded.\n"
+        "Call log:\n"
+        '  - waiting for locator("#password")\n'
+        '    - locator resolved to <input disabled id="password"/>\n'
+        '    - fill("[masked]")\n'
+        "  - attempting fill action"
+    )
+    assert result.failure_reason == expected_error
+    assert result.step_results[0].error_message == expected_error
+
+
+class AccountPage(ListeningPage):
+    """입력받은 주소를 콘솔 오류, 실패한 요청, 화면의 링크에 그대로 싣는 페이지."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.locators["#email"] = EchoingField(self)
+        self.shown_account: str | None = None
+
+    def evaluate(self, expression: str) -> object:
+        _ = expression
+        if self.shown_account is None:
+            return []
+        return [
+            {
+                "href": f"https://example.com/users/{self.shown_account}",
+                "text": self.shown_account,
+            }
+        ]
+
+
+class EchoingField(FakeLocator):
+    def __init__(self, page: AccountPage) -> None:
+        super().__init__(selector="#email")
+        self._page = page
+
+    def fill(self, value: str, *, timeout: int) -> None:
+        super().fill(value, timeout=timeout)
+        self._page.shown_account = value
+        self._page.emit(
+            "console",
+            FakeConsoleMessage(
+                message_type="error",
+                text=f"No account for {value}",
+                location={"url": f"https://example.com/app.js?user={value}"},
+            ),
+        )
+        self._page.emit(
+            "requestfailed",
+            FakeRequest(f"https://example.com/api/users/{value}", failure=f"No route to {value}"),
+        )
+
+
+def test_evidence_collected_during_the_run_does_not_show_the_secret(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    register_secrets(
+        monkeypatch,
+        tmp_path / "secrets.env",
+        "11111111-2222-4333-8444-555555555555.LOGIN_EMAIL=monitor@example.com\n",
+    )
+    page = AccountPage()
+
+    result = run_scenario_in_fake_browser(
+        monkeypatch,
+        FakeBrowser(page),
+        [
+            make_step(order=1, action="fill", target="#email", value="{{secret:LOGIN_EMAIL}}"),
+            make_step(order=2, action="assert_element_exists", target="#missing"),
+        ],
+        project_id=PROJECT,
+    )
+
+    assert page.locators["#email"].fills == [("monitor@example.com", 10_000)]
+    assert [(error.message, error.source_url) for error in result.console_errors] == [
+        ("No account for [masked]", "https://example.com/app.js?user=[masked]")
+    ]
+    assert [(failure.request_url, failure.failure_text) for failure in result.network_failures] == [
+        ("https://example.com/api/users/[masked]", "No route to [masked]")
+    ]
+    assert [(link.path, link.text) for link in result.step_results[1].page_links] == [
+        ("/users/[masked]", "[masked]")
+    ]
+
+
+class NoisyClosingBrowser(FakeBrowser):
+    """닫히는 동안에도 페이지의 콘솔 오류가 하나 더 들어오는 브라우저."""
+
+    def __init__(self, page: ListeningPage, last_words: str) -> None:
+        super().__init__(page)
+        self._listening_page = page
+        self._last_words = last_words
+
+    def close(self) -> None:
+        self._listening_page.emit(
+            "console",
+            FakeConsoleMessage(message_type="error", text=self._last_words, location={}),
+        )
+
+
+def test_evidence_that_arrives_while_the_browser_closes_is_kept_without_the_secret(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    register_secrets(
+        monkeypatch,
+        tmp_path / "secrets.env",
+        "11111111-2222-4333-8444-555555555555.LOGIN_PASSWORD=s3cret-value\n",
+    )
+    page = ListeningPage()
+    page.locators["#password"] = FakeLocator(selector="#password")
+
+    result = run_scenario_in_fake_browser(
+        monkeypatch,
+        NoisyClosingBrowser(page, last_words="Session s3cret-value was dropped"),
+        [fill_password_step()],
+        project_id=PROJECT,
+    )
+
+    assert [error.message for error in result.console_errors] == ["Session [masked] was dropped"]
+
+
+class PasswordLoggingField(FakeLocator):
+    """입력받은 값을 "password=<값>" 꼴로 콘솔 오류와 실패한 요청에 남기는 입력란."""
+
+    def __init__(self, page: ListeningPage) -> None:
+        super().__init__(selector="#password")
+        self._page = page
+
+    def fill(self, value: str, *, timeout: int) -> None:
+        super().fill(value, timeout=timeout)
+        self._page.emit(
+            "console",
+            FakeConsoleMessage(
+                message_type="error",
+                text=f"Rejected password={value}",
+                location={},
+            ),
+        )
+        self._page.emit(
+            "requestfailed",
+            FakeRequest(
+                # 브라우저는 주소의 공백을 %20으로 바꾸고 &는 그대로 둔다.
+                "https://example.com/login?password=" + value.replace(" ", "%20"),
+                failure=f"password: {value} was refused",
+            ),
+        )
+
+
+def test_secret_holding_a_separator_leaves_no_tail_behind_a_recognised_name(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """이름을 보고 가리는 규칙은 값을 공백이나 &에서 끊는다. 끊긴 뒷부분도 남지 않는다."""
+    register_secrets(
+        monkeypatch,
+        tmp_path / "secrets.env",
+        "11111111-2222-4333-8444-555555555555.LOGIN_PASSWORD=correct horse&battery\n",
+    )
+    page = ListeningPage()
+    page.locators["#password"] = PasswordLoggingField(page)
+
+    result = run_scenario_in_fake_browser(
+        monkeypatch,
+        FakeBrowser(page),
+        [fill_password_step()],
+        project_id=PROJECT,
+    )
+
+    assert page.locators["#password"].fills == [("correct horse&battery", 10_000)]
+    assert [error.message for error in result.console_errors] == ["Rejected password=[masked]"]
+    assert [(failure.request_url, failure.failure_text) for failure in result.network_failures] == [
+        ("https://example.com/login?password=[masked]", "password: [masked] was refused")
+    ]

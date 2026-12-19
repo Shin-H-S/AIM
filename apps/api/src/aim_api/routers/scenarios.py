@@ -51,6 +51,13 @@ def scenario_inactive() -> HTTPException:
     )
 
 
+def scenario_limit_reached() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="Scenario limit reached.",
+    )
+
+
 def scan_queue_unavailable() -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -111,7 +118,11 @@ def create_scenario(
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> TestScenarioRead:
     require_project_for_user(session, owner_id=current_user.id, project_id=project_id)
-    scenario = scenario_service.create_scenario(session, project_id=project_id, payload=payload)
+    try:
+        scenario = scenario_service.create_scenario(session, project_id=project_id, payload=payload)
+    except scenario_service.ScenarioLimitReachedError as exc:
+        raise scenario_limit_reached() from exc
+
     return build_scenario_response(session, scenario)
 
 

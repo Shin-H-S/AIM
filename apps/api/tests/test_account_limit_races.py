@@ -10,11 +10,17 @@ import threading
 from uuid import UUID, uuid4
 
 import pytest
-from aim_api.limits import MAX_PROJECTS_PER_USER
+from aim_api.limits import MAX_PROJECTS_PER_USER, MAX_SCENARIOS_PER_PROJECT
 from aim_api.models.project import Project
+from aim_api.models.scenario import TestScenario
 from aim_api.models.user import User
+
+# Test로 시작하는 스키마 이름을 이 모듈에 직접 들여오면 pytest가 테스트 클래스로 모으려다
+# 경고를 낸다. 모듈째 들여와 그 이름들이 이 파일의 이름 공간에 오르지 않게 한다.
+from aim_api.schemas import scenario as scenario_schema
 from aim_api.schemas.project import ProjectCreate
 from aim_api.services import projects as project_service
+from aim_api.services import scenarios as scenario_service
 from pydantic import HttpUrl
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -100,3 +106,79 @@ def test_project_creation_waits_for_another_creation_on_the_same_account(
     assert len(outcomes) == 1
     assert isinstance(outcomes[0], project_service.ProjectLimitReachedError)
     assert count_projects(session_factory, owner_id) == MAX_PROJECTS_PER_USER
+
+
+def create_project_with_scenarios(session_factory: sessionmaker[Session], *, count: int) -> UUID:
+    owner_id = create_owner_with_projects(session_factory, count=0)
+    with session_factory() as session:
+        project = new_project(owner_id, "AIM Website")
+        session.add(project)
+        session.flush()
+        session.add_all(
+            TestScenario(project_id=project.id, name=f"Scenario {index + 1}")
+            for index in range(count)
+        )
+        session.commit()
+        return project.id
+
+
+def count_scenarios(session_factory: sessionmaker[Session], project_id: UUID) -> int:
+    with session_factory() as session:
+        count = session.scalar(
+            select(func.count())
+            .select_from(TestScenario)
+            .where(TestScenario.project_id == project_id)
+        )
+        assert count is not None
+        return count
+
+
+def test_scenario_creation_waits_for_another_creation_on_the_same_project(
+    session_factory: sessionmaker[Session],
+) -> None:
+    project_id = create_project_with_scenarios(session_factory, count=MAX_SCENARIOS_PER_PROJECT - 1)
+    started = threading.Event()
+    outcomes: list[object] = []
+
+    def create_late_scenario() -> None:
+        started.set()
+        try:
+            with session_factory() as session:
+                scenario_service.create_scenario(
+                    session,
+                    project_id=project_id,
+                    payload=scenario_schema.TestScenarioCreate(
+                        name="Late",
+                        steps=[
+                            scenario_schema.TestStepCreate(
+                                action=scenario_schema.TestStepAction.NAVIGATE,
+                                target="https://example.com/",
+                            )
+                        ],
+                    ),
+                )
+        except BaseException as exc:
+            outcomes.append(exc)
+        else:
+            outcomes.append("created")
+
+    late_creation = threading.Thread(target=create_late_scenario, daemon=True)
+    try:
+        with session_factory() as first_session:
+            # 먼저 온 요청이 프로젝트 행을 잠그고 마지막 자리에 시나리오를 넣으려는 순간.
+            first_session.execute(
+                select(Project.id).where(Project.id == project_id).with_for_update(key_share=True)
+            )
+            late_creation.start()
+            assert started.wait(THREAD_TIMEOUT_SECONDS)
+            late_creation.join(LOCK_WAIT_SECONDS)
+            assert late_creation.is_alive()
+            first_session.add(TestScenario(project_id=project_id, name="First"))
+            first_session.commit()
+    finally:
+        late_creation.join(THREAD_TIMEOUT_SECONDS)
+
+    assert not late_creation.is_alive()
+    assert len(outcomes) == 1
+    assert isinstance(outcomes[0], scenario_service.ScenarioLimitReachedError)
+    assert count_scenarios(session_factory, project_id) == MAX_SCENARIOS_PER_PROJECT

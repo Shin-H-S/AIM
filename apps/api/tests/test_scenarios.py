@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from aim_api.database import Base, get_db
+from aim_api.limits import MAX_SCENARIOS_PER_PROJECT
 from aim_api.main import app
 from aim_api.models.scenario import StepResultStatus
 from aim_api.services import projects as project_service
@@ -164,6 +165,128 @@ def test_create_scenario_validates_action_requirements(
     )
 
     assert response.status_code == expected_status
+
+
+def create_scenarios(
+    client: TestClient,
+    *,
+    project_id: str,
+    headers: dict[str, str],
+    count: int,
+    **overrides: Any,
+) -> None:
+    for index in range(count):
+        create_scenario(
+            client,
+            project_id=project_id,
+            headers=headers,
+            name=f"Scenario {index + 1}",
+            **overrides,
+        )
+
+
+def list_scenario_names(
+    client: TestClient, *, project_id: str, headers: dict[str, str]
+) -> list[str]:
+    response = client.get(f"/projects/{project_id}/scenarios", headers=headers)
+    assert response.status_code == 200
+    return [scenario["name"] for scenario in response.json()]
+
+
+def test_create_scenario_allows_the_last_scenario_under_the_project_limit(
+    client: TestClient,
+) -> None:
+    headers = authenticated_headers(client)
+    project = create_project(client, headers)
+    create_scenarios(
+        client, project_id=project["id"], headers=headers, count=MAX_SCENARIOS_PER_PROJECT - 1
+    )
+
+    response = client.post(
+        f"/projects/{project['id']}/scenarios",
+        json=scenario_payload(name="Last"),
+        headers=headers,
+    )
+
+    assert response.status_code == 201
+
+
+def test_create_scenario_rejects_a_scenario_past_the_project_limit(client: TestClient) -> None:
+    headers = authenticated_headers(client)
+    project = create_project(client, headers)
+    create_scenarios(
+        client, project_id=project["id"], headers=headers, count=MAX_SCENARIOS_PER_PROJECT
+    )
+
+    response = client.post(
+        f"/projects/{project['id']}/scenarios",
+        json=scenario_payload(name="One too many"),
+        headers=headers,
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Scenario limit reached."}
+    names = list_scenario_names(client, project_id=project["id"], headers=headers)
+    assert len(names) == MAX_SCENARIOS_PER_PROJECT
+    assert "One too many" not in names
+
+
+def test_scenario_limit_counts_scenarios_that_are_turned_off(client: TestClient) -> None:
+    headers = authenticated_headers(client)
+    project = create_project(client, headers)
+    create_scenarios(
+        client,
+        project_id=project["id"],
+        headers=headers,
+        count=MAX_SCENARIOS_PER_PROJECT,
+        is_active=False,
+    )
+
+    response = client.post(
+        f"/projects/{project['id']}/scenarios",
+        json=scenario_payload(),
+        headers=headers,
+    )
+
+    assert response.status_code == 409
+
+
+def test_scenario_limit_is_counted_per_project(client: TestClient) -> None:
+    headers = authenticated_headers(client)
+    full_project = create_project(client, headers)
+    other_project = create_project(client, headers)
+    create_scenarios(
+        client, project_id=full_project["id"], headers=headers, count=MAX_SCENARIOS_PER_PROJECT
+    )
+
+    response = client.post(
+        f"/projects/{other_project['id']}/scenarios",
+        json=scenario_payload(),
+        headers=headers,
+    )
+
+    assert response.status_code == 201
+
+
+def test_deleting_a_scenario_frees_a_slot_under_the_project_limit(client: TestClient) -> None:
+    headers = authenticated_headers(client)
+    project = create_project(client, headers)
+    create_scenarios(
+        client, project_id=project["id"], headers=headers, count=MAX_SCENARIOS_PER_PROJECT
+    )
+    removed = client.get(f"/projects/{project['id']}/scenarios", headers=headers).json()[0]
+    delete_response = client.delete(
+        f"/projects/{project['id']}/scenarios/{removed['id']}", headers=headers
+    )
+    assert delete_response.status_code == 204
+
+    response = client.post(
+        f"/projects/{project['id']}/scenarios",
+        json=scenario_payload(name="Replacement"),
+        headers=headers,
+    )
+
+    assert response.status_code == 201
 
 
 def test_list_scenarios(client: TestClient) -> None:

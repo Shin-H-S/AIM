@@ -2,9 +2,11 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from aim_api.limits import MAX_SCENARIOS_PER_PROJECT
+from aim_api.models.project import Project
 from aim_api.models.scanner_result import Artifact
 from aim_api.models.scenario import (
     ConsoleError,
@@ -29,6 +31,10 @@ class ScenarioRunNotFoundError(Exception):
 
 class ScenarioInactiveError(Exception):
     """Raised when an inactive scenario is requested to run."""
+
+
+class ScenarioLimitReachedError(Exception):
+    """Raised when the project already has the maximum number of scenarios."""
 
 
 def calculate_duration_ms(*, started_at: datetime, finished_at: datetime) -> int:
@@ -63,12 +69,29 @@ def replace_steps(
         session.add(build_step(scenario_id=scenario_id, step_order=index, payload=step_payload))
 
 
+def count_scenarios(session: Session, *, project_id: UUID) -> int:
+    statement = (
+        select(func.count()).select_from(TestScenario).where(TestScenario.project_id == project_id)
+    )
+    return session.scalar(statement) or 0
+
+
 def create_scenario(
     session: Session,
     *,
     project_id: UUID,
     payload: TestScenarioCreate,
 ) -> TestScenario:
+    # 같은 프로젝트의 시나리오 생성을 한 줄로 세운다 — 세는 것과 넣는 것 사이에 다른
+    # 생성이 끼어들면 둘 다 한 자리가 남았다고 본다(projects.lock_owner_row와 같은 이유).
+    # FOR NO KEY UPDATE라 이 프로젝트에 검사 기록이 쌓이는 것은 막지 않는다.
+    session.execute(
+        select(Project.id).where(Project.id == project_id).with_for_update(key_share=True)
+    )
+    # 꺼 둔 시나리오도 센다. 켜진 것만 세면 켜고 끄는 길마다 같은 검사가 필요해진다.
+    if count_scenarios(session, project_id=project_id) >= MAX_SCENARIOS_PER_PROJECT:
+        raise ScenarioLimitReachedError
+
     scenario = TestScenario(
         project_id=project_id,
         name=payload.name,

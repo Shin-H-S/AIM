@@ -3,6 +3,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from aim_api.database import Base
+from aim_api.limits import MAX_PROJECTS_PER_USER
 from aim_api.models import Project
 from aim_api.services import domain_verification
 from aim_api.services import projects as project_service
@@ -263,6 +264,79 @@ def test_update_project_accepts_the_shortest_allowed_scan_interval(client: TestC
 
     assert response.status_code == 200
     assert response.json()["scan_interval_minutes"] == 30
+
+
+def create_projects(client: TestClient, headers: dict[str, str], count: int) -> None:
+    for index in range(count):
+        create_project(client, headers=headers, name=f"Project {index + 1}")
+
+
+def test_create_project_allows_the_last_project_under_the_account_limit(
+    client: TestClient,
+) -> None:
+    headers = authenticated_headers(client)
+    create_projects(client, headers, MAX_PROJECTS_PER_USER - 1)
+
+    response = client.post("/projects", json=project_payload(name="Last"), headers=headers)
+
+    assert response.status_code == 201
+
+
+def test_create_project_rejects_a_project_past_the_account_limit(client: TestClient) -> None:
+    headers = authenticated_headers(client)
+    create_projects(client, headers, MAX_PROJECTS_PER_USER)
+
+    response = client.post("/projects", json=project_payload(name="One too many"), headers=headers)
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Project limit reached."}
+    names = [project["name"] for project in client.get("/projects", headers=headers).json()]
+    assert len(names) == MAX_PROJECTS_PER_USER
+    assert "One too many" not in names
+
+
+def test_project_limit_is_counted_per_account(client: TestClient) -> None:
+    create_projects(
+        client, authenticated_headers(client, email="full@example.com"), MAX_PROJECTS_PER_USER
+    )
+
+    response = client.post(
+        "/projects",
+        json=project_payload(),
+        headers=authenticated_headers(client, email="other@example.com"),
+    )
+
+    assert response.status_code == 201
+
+
+def test_deleting_a_project_frees_a_slot_under_the_account_limit(client: TestClient) -> None:
+    headers = authenticated_headers(client)
+    create_projects(client, headers, MAX_PROJECTS_PER_USER)
+    removed = client.get("/projects", headers=headers).json()[0]
+    assert client.delete(f"/projects/{removed['id']}", headers=headers).status_code == 204
+
+    response = client.post("/projects", json=project_payload(name="Replacement"), headers=headers)
+
+    assert response.status_code == 201
+
+
+def test_unsafe_service_url_is_still_reported_at_the_account_limit(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """상한에 걸린 계정도 주소 오류는 주소 오류로 듣는다 — 검증이 잠금보다 먼저다."""
+    headers = authenticated_headers(client)
+    create_projects(client, headers, MAX_PROJECTS_PER_USER)
+
+    def reject(_: str) -> None:
+        raise UrlValidationError("blocked")
+
+    monkeypatch.setattr(project_service, "validate_service_url", reject)
+
+    response = client.post("/projects", json=project_payload(), headers=headers)
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Service URL is not allowed."}
 
 
 def test_create_project_rejects_invalid_environment(client: TestClient) -> None:

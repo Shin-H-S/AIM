@@ -2,12 +2,14 @@ import logging
 from uuid import UUID
 
 from pydantic import HttpUrl
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from aim_api.limits import MAX_PROJECTS_PER_USER
 from aim_api.models.check_run import CheckRun, CheckRunStatus
 from aim_api.models.project import Project
 from aim_api.models.scanner_result import ScoreResult
+from aim_api.models.user import User
 from aim_api.schemas.project import ProjectCreate, ProjectUpdate
 from aim_api.url_validation import has_same_hostname, validate_service_url
 
@@ -34,6 +36,10 @@ class ProjectNotFoundError(Exception):
     """Raised when a project does not exist."""
 
 
+class ProjectLimitReachedError(Exception):
+    """Raised when the account already owns the maximum number of projects."""
+
+
 class BaselineCheckRunNotFoundError(Exception):
     """Raised when the requested baseline check run does not exist for the project."""
 
@@ -42,8 +48,33 @@ class BaselineCheckRunNotComparableError(Exception):
     """Raised when a check run cannot serve as a baseline (not terminal or no score)."""
 
 
+def lock_owner_row(session: Session, owner_id: UUID) -> None:
+    """같은 계정의 프로젝트 생성을 한 줄로 세운다.
+
+    상한은 "세고, 모자라면 넣는다"로 지킨다. 세는 것과 넣는 것 사이에 같은 계정의
+    다른 생성이 끼어들면 둘 다 한 자리가 남았다고 보고 둘 다 넣는다. 계정 행을
+    잡으면 뒤에 온 요청은 앞 요청이 커밋한 뒤의 개수를 센다.
+
+    FOR NO KEY UPDATE로 잡는다. 사용자 행을 가리키는 다른 쓰기(검사 실행의
+    requested_by_id 등)가 거는 FOR KEY SHARE와는 부딪히지 않는다.
+    """
+    session.execute(select(User.id).where(User.id == owner_id).with_for_update(key_share=True))
+
+
+def count_projects(session: Session, *, owner_id: UUID) -> int:
+    statement = select(func.count()).select_from(Project).where(Project.owner_id == owner_id)
+    return session.scalar(statement) or 0
+
+
 def create_project(session: Session, *, owner_id: UUID, payload: ProjectCreate) -> Project:
+    # 주소 확인은 DNS를 조회한다. 행 잠금을 쥔 채 네트워크를 기다리지 않도록 먼저 끝낸다.
     validate_service_url(str(payload.service_url))
+    alert_webhook_url = validated_webhook_url(payload.alert_webhook_url)
+
+    lock_owner_row(session, owner_id)
+    if count_projects(session, owner_id=owner_id) >= MAX_PROJECTS_PER_USER:
+        raise ProjectLimitReachedError
+
     project = Project(
         owner_id=owner_id,
         name=payload.name,
@@ -60,7 +91,7 @@ def create_project(session: Session, *, owner_id: UUID, payload: ProjectCreate) 
         alert_recipient_email=str(payload.alert_recipient_email)
         if payload.alert_recipient_email is not None
         else None,
-        alert_webhook_url=validated_webhook_url(payload.alert_webhook_url),
+        alert_webhook_url=alert_webhook_url,
     )
     session.add(project)
     session.commit()

@@ -120,7 +120,7 @@ export default function SignupPage() {
             <div>
               <h2 className="text-2xl font-bold text-slate-900 dark:text-white">회원가입</h2>
               <p className="mt-2 text-sm leading-6 text-slate-500 dark:text-slate-400">
-                비밀번호는 저장되지 않고 인증에만 사용됩니다.
+                비밀번호는 적은 글자 그대로가 아니라 되돌릴 수 없게 바꾼 값으로만 저장합니다.
               </p>
             </div>
 
@@ -180,6 +180,17 @@ export default function SignupPage() {
             >
               {signupState === "submitting" ? "가입 처리 중" : "가입하고 첫 Project 만들기"}
             </button>
+
+            <p className="mt-3 break-keep text-xs leading-5 text-slate-500 dark:text-slate-400">
+              무엇을 저장하고 어떻게 지우는지는{" "}
+              <Link
+                className="font-semibold text-cyan-700 underline underline-offset-2 hover:text-cyan-600 dark:text-cyan-400"
+                href="/privacy"
+              >
+                개인정보 안내
+              </Link>
+              에 적어 두었습니다.
+            </p>
 
             <SignupNotice signupState={signupState} />
           </form>

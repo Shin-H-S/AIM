@@ -448,8 +448,8 @@ function DangerZone({
     <aside className="rounded-3xl border border-rose-200 dark:border-rose-900 bg-rose-50/60 dark:bg-rose-950/40 p-6">
       <h2 className="text-2xl font-bold text-rose-800 dark:text-rose-300">프로젝트 삭제</h2>
       <p className="mt-2 text-sm leading-6 text-slate-500 dark:text-slate-400">
-        프로젝트와 검사, 시나리오, 산출물 메타데이터, 알림 기록이 모두 삭제되며 되돌릴
-        수 없습니다.
+        프로젝트와 검사, 시나리오, 검사 결과 파일, 알림 기록이 모두 삭제되며 되돌릴 수
+        없습니다.
       </p>
 
       <label className="mt-5 block" htmlFor="delete_confirm_name">

@@ -152,7 +152,7 @@ services:
       ]
     volumes:
       - artifacts-data:/data/aim/artifacts
-      # 시나리오 {{secret:NAME}} 참조용 secrets.env(NAME=VALUE)가 들어 있는 디렉토리.
+      # 시나리오 {{secret:NAME}} 참조용 secrets.env(<프로젝트 id>.NAME=VALUE)가 들어 있는 디렉토리.
       # 파일이 아니라 디렉토리를 마운트해야 sed -i처럼 inode가 바뀌는 편집도
       # 컨테이너에 반영된다.
       - ${SCENARIO_SECRETS_HOST_DIR:-~/.config/aim/scenario-secrets}:/run/aim/scenario-secrets:ro

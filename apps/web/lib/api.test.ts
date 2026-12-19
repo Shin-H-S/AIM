@@ -791,6 +791,28 @@ describe("createProject", () => {
       })
     ).resolves.toEqual({ state: "invalid" });
   });
+
+  it("maps a full account to limit-reached", async () => {
+    const fetcher = vi.fn(async () =>
+      Response.json({ detail: "Project limit reached." }, { status: 409 })
+    );
+
+    await expect(
+      createProject({
+        payload: {
+          name: "One project too many",
+          service_url: "https://example.com",
+          description: null,
+          environment: "development",
+          scan_interval_minutes: 60,
+          response_time_threshold_ms: 2000,
+          quality_score_threshold: 80
+        },
+        fetcher,
+        apiBaseUrl: "http://localhost:8000"
+      })
+    ).resolves.toEqual({ state: "limit-reached" });
+  });
 });
 
 describe("updateProject", () => {
@@ -863,6 +885,28 @@ describe("updateProject", () => {
         apiBaseUrl: "http://localhost:8000"
       })
     ).resolves.toEqual({ state: "not-found" });
+  });
+
+  it("does not read a conflict on update as the project limit", async () => {
+    // 프로젝트 수 한도는 만들 때만 걸린다. 수정에서 온 409를 같은 문구로 안내하면 틀린 안내가 된다.
+    const fetcher = vi.fn(async () => new Response(null, { status: 409 }));
+
+    await expect(
+      updateProject({
+        projectId: "project-id",
+        payload: {
+          name: "AIM Website",
+          service_url: "https://example.com",
+          description: null,
+          environment: "development",
+          scan_interval_minutes: 60,
+          response_time_threshold_ms: 2000,
+          quality_score_threshold: 80
+        },
+        fetcher,
+        apiBaseUrl: "http://localhost:8000"
+      })
+    ).resolves.toEqual({ state: "unavailable" });
   });
 });
 
@@ -1339,6 +1383,23 @@ describe("createCheckRun", () => {
         apiBaseUrl: "http://localhost:8000"
       })
     ).resolves.toEqual({ state: "unavailable" });
+  });
+
+  it("maps the hourly start limit to rate-limited", async () => {
+    const fetcher = vi.fn(async () =>
+      Response.json(
+        { detail: "Too many requests. Try again later." },
+        { status: 429, headers: { "Retry-After": "3600" } }
+      )
+    );
+
+    await expect(
+      createCheckRun({
+        projectId: "project-id",
+        fetcher,
+        apiBaseUrl: "http://localhost:8000"
+      })
+    ).resolves.toEqual({ state: "rate-limited" });
   });
 });
 
@@ -2090,6 +2151,34 @@ describe("createScenario", () => {
       })
     ).resolves.toEqual({ state: "unavailable" });
   });
+
+  it("maps a full project to limit-reached", async () => {
+    const fetcher = vi.fn(async () =>
+      Response.json({ detail: "Scenario limit reached." }, { status: 409 })
+    );
+
+    await expect(
+      createScenario({
+        projectId: "project-id",
+        payload: {
+          name: "One scenario too many",
+          description: null,
+          is_active: true,
+          steps: [
+            {
+              action: "navigate" as const,
+              target: "https://example.com/",
+              value: null,
+              timeout_ms: null,
+              is_critical: true
+            }
+          ]
+        },
+        fetcher,
+        apiBaseUrl: "http://localhost:8000"
+      })
+    ).resolves.toEqual({ state: "limit-reached" });
+  });
 });
 
 describe("updateScenario", () => {
@@ -2364,6 +2453,24 @@ describe("createScenarioRun", () => {
         apiBaseUrl: "http://localhost:8000"
       })
     ).resolves.toEqual({ state: "conflict" });
+  });
+
+  it("maps the hourly start limit to rate-limited", async () => {
+    const fetcher = vi.fn(async () =>
+      Response.json(
+        { detail: "Too many requests. Try again later." },
+        { status: 429, headers: { "Retry-After": "3600" } }
+      )
+    );
+
+    await expect(
+      createScenarioRun({
+        projectId: "project-id",
+        scenarioId: "scenario-id",
+        fetcher,
+        apiBaseUrl: "http://localhost:8000"
+      })
+    ).resolves.toEqual({ state: "rate-limited" });
   });
 });
 

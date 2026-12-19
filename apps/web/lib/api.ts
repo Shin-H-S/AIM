@@ -374,6 +374,13 @@ export type ProjectMutationResult =
       state: "unavailable";
     };
 
+// 프로젝트 수 한도는 만들 때만 걸린다 — 수정 결과에는 이 상태가 없다.
+export type CreateProjectResult =
+  | ProjectMutationResult
+  | {
+      state: "limit-reached";
+    };
+
 export type ProjectVerificationReadResult =
   | {
       state: "success";
@@ -576,6 +583,10 @@ export type CreateCheckRunResult =
       state: "conflict";
     }
   | {
+      // 한 계정이 1시간 동안 직접 시작할 수 있는 횟수를 넘었다.
+      state: "rate-limited";
+    }
+  | {
       state: "unavailable";
     };
 
@@ -654,6 +665,10 @@ export type CreateScenarioResult =
       state: "invalid";
     }
   | {
+      // 프로젝트가 가질 수 있는 시나리오 수를 다 썼다.
+      state: "limit-reached";
+    }
+  | {
       state: "unavailable";
     };
 
@@ -702,6 +717,10 @@ export type CreateScenarioRunResult =
     }
   | {
       state: "conflict";
+    }
+  | {
+      // 한 계정이 1시간 동안 직접 시작할 수 있는 횟수를 넘었다.
+      state: "rate-limited";
     }
   | {
       state: "unavailable";
@@ -1455,7 +1474,7 @@ export async function createProject({
   payload: ProjectPayload;
   fetcher?: typeof fetch;
   apiBaseUrl?: string;
-}): Promise<ProjectMutationResult> {
+}): Promise<CreateProjectResult> {
   try {
     const response = await fetcher(getProjectsUrl(apiBaseUrl ?? getApiBaseUrl()), {
       method: "POST",
@@ -1465,6 +1484,11 @@ export async function createProject({
       },
       body: JSON.stringify(payload)
     });
+
+    // POST /projects의 409는 계정의 프로젝트 수 한도 하나뿐이다.
+    if (response.status === 409) {
+      return { state: "limit-reached" };
+    }
 
     return await mapProjectMutationResponse(response);
   } catch {
@@ -1820,6 +1844,10 @@ export async function createCheckRun({
 
     if (response.status === 409) {
       return { state: "conflict" };
+    }
+
+    if (response.status === 429) {
+      return { state: "rate-limited" };
     }
 
     if (!response.ok) {
@@ -2373,6 +2401,11 @@ export async function createScenario({
       return { state: "invalid" };
     }
 
+    // POST …/scenarios의 409는 프로젝트의 시나리오 수 한도 하나뿐이다.
+    if (response.status === 409) {
+      return { state: "limit-reached" };
+    }
+
     if (!response.ok) {
       return { state: "unavailable" };
     }
@@ -2510,6 +2543,10 @@ export async function createScenarioRun({
 
     if (response.status === 409) {
       return { state: "conflict" };
+    }
+
+    if (response.status === 429) {
+      return { state: "rate-limited" };
     }
 
     if (!response.ok) {

@@ -119,6 +119,20 @@ def test_resolves_the_projects_secret_from_environment(monkeypatch: pytest.Monke
     assert ScenarioSecrets(PROJECT).resolve_references("{{secret:LOGIN_PASSWORD}}") == "from-env"
 
 
+def test_environment_variable_name_holds_the_project_id_in_upper_case(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 리눅스는 환경 변수 이름의 대소문자를 가린다. id의 a~f도 대문자로 적은 이름을 찾는다.
+    monkeypatch.setenv(
+        "SCENARIO_SECRET_AAAAAAAABBBB4CCC8DDDEEEEEEEEEEEE_LOGIN_PASSWORD",
+        "from-env",
+    )
+
+    assert (
+        ScenarioSecrets(OTHER_PROJECT).resolve_references("{{secret:LOGIN_PASSWORD}}") == "from-env"
+    )
+
+
 def test_environment_wins_over_file(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

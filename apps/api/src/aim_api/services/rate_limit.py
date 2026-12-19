@@ -56,8 +56,8 @@ class RedisRateLimiter:
         except redis.RedisError:
             self._storage_unavailable_until = time.monotonic() + STORAGE_RETRY_BACKOFF_SECONDS
             logger.warning("Rate limiter storage is unavailable; allowing requests.")
-            # fail-open은 브루트포스 방어가 꺼진 상태다. warning 로그만으로는
-            # 아무도 모른 채 지나간다 — 전환되는 순간 운영자에게 한 번 알린다.
+            # fail-open은 브루트포스 방어도, 계정당 실행 한도도 꺼진 상태다. warning
+            # 로그만으로는 아무도 모른 채 지나간다 — 전환되는 순간 운영자에게 한 번 알린다.
             # 백오프 창마다 반복하면 장애 하나에 알림 수십 건이 되므로 1회로 막고,
             # 복구를 확인하면 아래에서 다시 무장한다.
             if not self._outage_notified:
@@ -66,7 +66,8 @@ class RedisRateLimiter:
                     title="Rate limiter fail-open",
                     detail=(
                         "Redis is unreachable, so rate limits are not enforced — "
-                        "login/signup endpoints accept unlimited attempts until it recovers."
+                        "login/signup endpoints accept unlimited attempts and the "
+                        "per-account run limits are not counted until it recovers."
                     ),
                 )
             return True

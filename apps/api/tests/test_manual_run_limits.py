@@ -20,7 +20,7 @@ from aim_api.limits import (
     MAX_MANUAL_SCENARIO_RUNS_PER_HOUR,
 )
 from aim_api.main import app
-from aim_api.models.check_run import CheckRun
+from aim_api.models.check_run import CheckRun, CheckRunStatus
 from aim_api.models.project import Project
 from aim_api.models.scenario import ScenarioRun
 from aim_api.services import projects as project_service
@@ -333,6 +333,116 @@ def test_scenarios_run_by_a_manual_check_count_as_one_check_not_as_scenario_runs
     assert count_rows(ScenarioRun) == 1
     assert len(limiter.hits_for(CHECK_RUN_SCOPE)) == 1
     assert limiter.hits_for(SCENARIO_RUN_SCOPE) == []
+
+
+# --- 조사 요청 ------------------------------------------------------------------------
+#
+# 결과 화면의 "조사" 버튼은 검사를 다시 돌린다(조사 에이전트의 재검사). 따로 세지 않으면
+# 수동 검사 한도를 다 쓴 계정이 이 버튼으로 검사를 계속 시작할 수 있다. 그래서 조사
+# 요청은 직접 시작하는 검사와 같은 한도에서 센다. 장애가 열려 저절로 시작되는 조사는
+# 이 길을 지나지 않는다.
+
+
+def create_finished_check_run(project: dict[str, Any]) -> str:
+    with get_testing_session() as session:
+        check_run = CheckRun(
+            project_id=UUID(project["id"]),
+            requested_by_id=UUID(project["owner_id"]),
+            status=CheckRunStatus.COMPLETED.value,
+            trigger_source="scheduled",
+        )
+        session.add(check_run)
+        session.commit()
+        return str(check_run.id)
+
+
+def capture_investigation_requests(monkeypatch: pytest.MonkeyPatch) -> list[UUID]:
+    requested: list[UUID] = []
+
+    def fake_enqueue(
+        *, check_run_id: UUID, incident_id: UUID | None = None, trigger: str = "incident"
+    ) -> str:
+        requested.append(check_run_id)
+        return "task-1"
+
+    monkeypatch.setattr(scan_queue, "enqueue_agent_investigation", fake_enqueue)
+    return requested
+
+
+def investigation_url(project: dict[str, Any], check_run_id: str) -> str:
+    return f"/projects/{project['id']}/check-runs/{check_run_id}/investigation"
+
+
+def test_investigation_request_is_refused_once_the_manual_check_limit_is_used_up(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    limiter = install_limiter(monkeypatch, denied_scopes=frozenset({CHECK_RUN_SCOPE}))
+    requested = capture_investigation_requests(monkeypatch)
+    headers = authenticated_headers(client)
+    project = create_verified_project(client, headers)
+    check_run_id = create_finished_check_run(project)
+
+    response = client.post(investigation_url(project, check_run_id), headers=headers)
+
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "3600"
+    assert response.json() == {"detail": "Too many requests. Try again later."}
+    assert limiter.hits_for(CHECK_RUN_SCOPE) == [
+        (account_key(CHECK_RUN_SCOPE, project), 20, 3600),
+    ]
+    assert requested == []
+
+
+def test_investigation_request_uses_the_same_count_as_manual_checks(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    limiter = install_limiter(monkeypatch)
+    requested = capture_investigation_requests(monkeypatch)
+    headers = authenticated_headers(client)
+    project = create_verified_project(client, headers)
+    check_run_id = create_finished_check_run(project)
+
+    check_response = client.post(f"/projects/{project['id']}/check-runs", json={}, headers=headers)
+    investigation_response = client.post(investigation_url(project, check_run_id), headers=headers)
+
+    assert check_response.status_code == 201
+    assert investigation_response.status_code == 202
+    assert requested == [UUID(check_run_id)]
+    # 검사 한 번과 조사 요청 한 번이 같은 열쇠에 쌓인다.
+    assert [hit[0] for hit in limiter.hits_for(CHECK_RUN_SCOPE)] == [
+        account_key(CHECK_RUN_SCOPE, project)
+    ] * 2
+
+
+def test_reading_an_investigation_does_not_use_up_the_manual_check_limit(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    limiter = install_limiter(monkeypatch)
+    headers = authenticated_headers(client)
+    project = create_verified_project(client, headers)
+    check_run_id = create_finished_check_run(project)
+
+    response = client.get(investigation_url(project, check_run_id), headers=headers)
+
+    assert response.status_code == 404
+    assert limiter.hits_for(CHECK_RUN_SCOPE) == []
+
+
+def test_investigation_request_without_login_does_not_use_up_the_manual_check_limit(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    limiter = install_limiter(monkeypatch)
+    project = create_verified_project(client, authenticated_headers(client))
+    check_run_id = create_finished_check_run(project)
+
+    response = client.post(investigation_url(project, check_run_id))
+
+    assert response.status_code == 401
+    assert limiter.hits_for(CHECK_RUN_SCOPE) == []
 
 
 def test_manual_run_limits_match_the_documented_values() -> None:

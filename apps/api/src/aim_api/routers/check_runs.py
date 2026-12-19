@@ -40,6 +40,8 @@ router = APIRouter(prefix="/projects/{project_id}/check-runs", tags=["check-runs
 
 # 직접 시작하는 검사의 계정당 한도. 정기 검사와 배포 훅은 이 길을 지나지 않으므로 세지
 # 않는다. 검사 하나가 워커 자리를 몇 분씩 쓰고 그 자리를 모든 프로젝트가 함께 쓴다.
+# 결과 화면에서 요청하는 조사도 검사를 다시 돌리므로 같은 한도에서 센다
+# (routers/agent_investigations.py).
 manual_check_run_rate_limit = account_rate_limited(
     "manual-check-run",
     limit=MAX_MANUAL_CHECK_RUNS_PER_HOUR,

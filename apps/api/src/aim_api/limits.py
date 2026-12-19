@@ -20,8 +20,9 @@ MAX_PROJECTS_PER_USER = 10
 # 한 프로젝트가 가질 수 있는 시나리오 수. 꺼 둔 시나리오도 센다.
 MAX_SCENARIOS_PER_PROJECT = 10
 
-# 한 계정이 창(MANUAL_RUN_WINDOW_SECONDS) 하나 동안 직접 시작할 수 있는 횟수.
-# 정기 검사·배포 훅·조사 재검사는 세지 않는다.
+# 한 계정이 창(MANUAL_RUN_WINDOW_SECONDS) 하나 동안 직접 시작할 수 있는 횟수. 결과 화면의 조사
+# 요청은 검사를 다시 돌리므로 검사 횟수에 함께 센다. 정기 검사·배포 훅과, 장애가 열려 저절로
+# 시작되는 조사는 세지 않는다.
 MAX_MANUAL_CHECK_RUNS_PER_HOUR = 20
 MAX_MANUAL_SCENARIO_RUNS_PER_HOUR = 60
 MANUAL_RUN_WINDOW_SECONDS = 60 * 60

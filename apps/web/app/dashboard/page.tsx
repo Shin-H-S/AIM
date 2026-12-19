@@ -791,6 +791,6 @@ const checkRunStartStateMessage: Record<
   unauthorized: "로그인 세션이 만료되었습니다. 다시 로그인한 뒤 시도하세요.",
   "not-found": "프로젝트를 찾을 수 없습니다. 대시보드를 다시 갱신하세요.",
   conflict: "이미 진행 중인 검사가 있거나 도메인 인증이 필요합니다.",
-  "rate-limited": `직접 시작하는 검사는 한 계정에서 1시간에 ${MAX_MANUAL_CHECK_RUNS_PER_HOUR}번까지입니다. 늦어도 1시간 뒤에 다시 시작할 수 있고, 정기 검사와 배포 검사는 그대로 실행됩니다.`,
+  "rate-limited": `직접 시작하는 검사는 조사 요청과 합쳐 한 계정에서 1시간에 ${MAX_MANUAL_CHECK_RUNS_PER_HOUR}번까지입니다. 늦어도 1시간 뒤에 다시 시작할 수 있고, 정기 검사와 배포 검사는 그대로 실행됩니다.`,
   unavailable: "검사 요청에 실패했습니다. 잠시 후 다시 시도하세요."
 };

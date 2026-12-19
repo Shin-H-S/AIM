@@ -15,7 +15,10 @@ export const MAX_PROJECTS_PER_ACCOUNT = 10;
 /** 한 프로젝트가 가질 수 있는 시나리오 수. 꺼 둔 시나리오도 센다. */
 export const MAX_SCENARIOS_PER_PROJECT = 10;
 
-/** 한 계정이 1시간 동안 직접 시작할 수 있는 횟수. 정기 검사와 배포 검사는 세지 않는다. */
+/**
+ * 한 계정이 1시간 동안 직접 시작할 수 있는 횟수. 정기 검사와 배포 검사는 세지 않는다.
+ * 결과 화면에서 요청하는 조사는 검사를 다시 돌리므로 검사 횟수에 함께 센다.
+ */
 export const MAX_MANUAL_CHECK_RUNS_PER_HOUR = 20;
 export const MAX_MANUAL_SCENARIO_RUNS_PER_HOUR = 60;
 

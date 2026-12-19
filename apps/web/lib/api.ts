@@ -2796,6 +2796,10 @@ export type AgentInvestigationRequestResult =
       state: "conflict";
     }
   | {
+      // 조사는 검사를 다시 돌린다. 직접 시작하는 검사와 같은 시간당 한도에서 센다.
+      state: "rate-limited";
+    }
+  | {
       state: "unauthorized";
     }
   | {
@@ -3003,6 +3007,10 @@ export async function requestAgentInvestigation({
 
     if (response.status === 409) {
       return { state: "conflict" };
+    }
+
+    if (response.status === 429) {
+      return { state: "rate-limited" };
     }
 
     if (!response.ok) {

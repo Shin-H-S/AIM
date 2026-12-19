@@ -63,7 +63,8 @@ import {
   signupUser,
   updateScenario,
   updateProject,
-  verifyProjectDomain
+  verifyProjectDomain,
+  requestAgentInvestigation
 } from "./api";
 
 describe("getApiBaseUrl", () => {
@@ -2990,5 +2991,56 @@ describe("sessionFetch", () => {
     await sessionFetch("http://localhost:8000/auth/login", { method: "POST" });
 
     expect(dispatchEvent).not.toHaveBeenCalled();
+  });
+});
+
+describe("requestAgentInvestigation", () => {
+  it("reports an accepted request", async () => {
+    const fetcher = vi.fn(async () => Response.json({ task_id: "task-1" }, { status: 202 }));
+
+    await expect(
+      requestAgentInvestigation({
+        projectId: "project-id",
+        checkRunId: "check-run-id",
+        fetcher,
+        apiBaseUrl: "http://localhost:8000"
+      })
+    ).resolves.toEqual({ state: "accepted" });
+    expect(fetcher).toHaveBeenCalledWith(
+      "http://localhost:8000/projects/project-id/check-runs/check-run-id/investigation",
+      expect.objectContaining({ method: "POST" })
+    );
+  });
+
+  it("maps the hourly start limit to rate-limited", async () => {
+    // 조사는 검사를 다시 돌리므로 직접 시작하는 검사와 같은 한도에서 센다.
+    const fetcher = vi.fn(async () =>
+      Response.json(
+        { detail: "Too many requests. Try again later." },
+        { status: 429, headers: { "Retry-After": "3600" } }
+      )
+    );
+
+    await expect(
+      requestAgentInvestigation({
+        projectId: "project-id",
+        checkRunId: "check-run-id",
+        fetcher,
+        apiBaseUrl: "http://localhost:8000"
+      })
+    ).resolves.toEqual({ state: "rate-limited" });
+  });
+
+  it("keeps other failures as unavailable", async () => {
+    const fetcher = vi.fn(async () => Response.json({ detail: "boom" }, { status: 503 }));
+
+    await expect(
+      requestAgentInvestigation({
+        projectId: "project-id",
+        checkRunId: "check-run-id",
+        fetcher,
+        apiBaseUrl: "http://localhost:8000"
+      })
+    ).resolves.toEqual({ state: "unavailable" });
   });
 });

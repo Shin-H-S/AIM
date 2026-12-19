@@ -41,6 +41,7 @@ from aim_worker.agent import investigation as agent_investigation_service
 from aim_worker.artifacts import (
     CHECK_RUN_DIRECTORY,
     SCENARIO_RUN_DIRECTORY,
+    RunDirectory,
     StoredArtifact,
     delete_local_artifact,
     delete_run_directory,
@@ -405,12 +406,15 @@ def purge_orphaned_run_directories(session: Session, *, now: datetime, limit: in
     이름이 실행 id가 아닌 항목(list_run_directories), 그리고 실행 표가 통째로 비어
     있을 때의 그 종류 전체(find_run_ids_without_record).
 
-    폴더 하나를 지우지 못해도 나머지는 지운 뒤에 실패로 끝낸다. 조용히 넘어가면 지워야
-    할 파일이 남아 있다는 것을 아무도 모른다.
+    지우지 못했거나 확인하지 못한 폴더가 있으면, 할 수 있는 것을 모두 한 뒤에 실패로
+    끝낸다. 조용히 넘어가면 지워야 할 파일이 남아 있다는 것을 아무도 모른다. 표가 비어
+    확인하지 못한 경우도 여기에 든다 — 복구 도중일 수도 있지만, 그 표의 마지막 행까지
+    지워진 뒤라면 남은 폴더는 지워야 할 파일이다. 어느 쪽인지는 운영자가 본다.
     """
     cutoff = now - ORPHANED_RUN_DIRECTORY_GRACE_PERIOD
     deleted_count = 0
     failed_count = 0
+    unchecked_count = 0
 
     for kind, run_model in RUN_MODEL_BY_DIRECTORY.items():
         directories = list_run_directories(kind)
@@ -423,10 +427,13 @@ def purge_orphaned_run_directories(session: Session, *, now: datetime, limit: in
             run_ids=[directory.run_id for directory in directories],
         )
         if recordless_run_ids is None:
-            logger.warning(
-                "Skipped orphaned run directory cleanup because the run table is empty.",
-                extra={"run_directory": kind, "directory_count": len(directories)},
-            )
+            waiting_count = count_directories_past_grace(directories, cutoff=cutoff)
+            if waiting_count:
+                unchecked_count += waiting_count
+                logger.warning(
+                    "Skipped orphaned run directory cleanup because the run table is empty.",
+                    extra={"run_directory": kind, "directory_count": waiting_count},
+                )
             continue
 
         for directory in directories:
@@ -439,7 +446,8 @@ def purge_orphaned_run_directories(session: Session, *, now: datetime, limit: in
                 if newest_modification(directory.path) > cutoff:
                     continue
                 delete_run_directory(directory.path)
-            except OSError:
+            except (OSError, ValueError):
+                # ValueError는 delete_run_directory가 경로를 믿지 못해 거절한 것이다.
                 failed_count += 1
                 logger.exception(
                     "Failed to remove an orphaned run directory.",
@@ -454,12 +462,32 @@ def purge_orphaned_run_directories(session: Session, *, now: datetime, limit: in
         extra={
             "deleted_orphan_directory_count": deleted_count,
             "failed_orphan_directory_count": failed_count,
+            "unchecked_orphan_directory_count": unchecked_count,
         },
     )
+    problems: list[str] = []
     if failed_count:
-        raise RuntimeError(f"Failed to remove {failed_count} orphaned run directories.")
+        problems.append(f"{failed_count} could not be removed")
+    if unchecked_count:
+        problems.append(f"{unchecked_count} left in place because their run table is empty")
+    if problems:
+        raise RuntimeError(f"Orphaned run directories need attention: {'; '.join(problems)}.")
 
     return deleted_count
+
+
+def count_directories_past_grace(directories: list[RunDirectory], *, cutoff: datetime) -> int:
+    """마지막으로 쓰인 지 유예 시간이 지난 폴더의 수. 시각을 읽지 못한 폴더도 센다."""
+    count = 0
+    for directory in directories:
+        try:
+            if newest_modification(directory.path) > cutoff:
+                continue
+        except OSError:
+            pass
+        count += 1
+
+    return count
 
 
 @celery_app.task(  # type: ignore[untyped-decorator]

@@ -308,16 +308,55 @@ def test_purge_leaves_entries_that_are_not_run_directories(
 
 
 @pytest.mark.parametrize("kind", ["check-runs", "scenario-runs"])
-def test_purge_leaves_run_directories_alone_when_the_run_table_is_empty(
+def test_purge_leaves_run_directories_alone_and_fails_when_the_run_table_is_empty(
     session: Session, artifact_root: Path, kind: str
 ) -> None:
-    """복구 도중의 빈 데이터베이스에 붙어도 결과 파일 전체를 지우지 않는다."""
+    """빈 표 앞에서는 지우지 않는다. 대신 조용히 넘어가지도 않는다.
+
+    복구 도중의 빈 데이터베이스일 수도 있고, 그 표의 마지막 행까지 지워진 뒤일 수도
+    있다(실행을 가진 계정이 하나뿐이었고 그 계정을 지운 경우). 뒤쪽이면 지워야 할 파일이
+    남아 있는 것이므로 운영자가 알아야 한다.
+    """
     recordless_file = write_run_file(artifact_root, kind=kind, run_id=uuid4())
+
+    with pytest.raises(RuntimeError, match="run table is empty"):
+        tasks.purge_expired_artifacts()
+
+    assert recordless_file.exists()
+
+
+@pytest.mark.parametrize("kind", ["check-runs", "scenario-runs"])
+def test_purge_says_nothing_about_an_empty_run_table_while_its_directories_are_fresh(
+    session: Session, artifact_root: Path, kind: str
+) -> None:
+    """유예 시간 안의 폴더는 표가 차 있어도 건드리지 않는다. 비어 있을 때도 같다."""
+    fresh_file = write_run_file(artifact_root, kind=kind, run_id=uuid4(), age_hours=0.5)
 
     result = tasks.purge_expired_artifacts()
 
     assert result["deleted_orphan_directory_count"] == 0
-    assert recordless_file.exists()
+    assert fresh_file.exists()
+
+
+def test_purge_cleans_the_other_kind_before_failing_on_an_empty_run_table(
+    session: Session, artifact_root: Path
+) -> None:
+    """한 종류를 확인하지 못했다고 다른 종류의 정리까지 멈추지 않는다."""
+    check_run = create_check_run(session)
+    create_scenario_run(session, check_run=check_run)
+    session.delete(check_run)
+    session.commit()
+    assert session.scalar(select(CheckRun.id).limit(1)) is None
+    unchecked_file = write_run_file(artifact_root, kind="check-runs", run_id=uuid4())
+    orphaned_file = write_run_file(
+        artifact_root, kind="scenario-runs", run_id=uuid4(), relative_path="steps/1/failure.png"
+    )
+
+    with pytest.raises(RuntimeError, match="1 .*run table is empty"):
+        tasks.purge_expired_artifacts()
+
+    assert unchecked_file.exists()
+    assert not orphaned_file.parents[2].exists()
 
 
 def test_purge_does_not_follow_a_link_out_of_the_artifact_root(
@@ -355,8 +394,16 @@ def test_purge_removes_at_most_one_batch_of_recordless_directories(
     assert sum(file.exists() for file in files) == 1
 
 
+@pytest.mark.parametrize(
+    "refusal",
+    [PermissionError("locked"), ValueError("Run directory is a link.")],
+    ids=["cannot-remove", "refused-by-the-path-check"],
+)
 def test_purge_fails_loudly_after_removing_what_it_could(
-    session: Session, artifact_root: Path, monkeypatch: pytest.MonkeyPatch
+    session: Session,
+    artifact_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    refusal: Exception,
 ) -> None:
     """지우지 못한 폴더가 있으면 작업이 실패로 남아야 운영자가 안다. 나머지는 지운다."""
     create_check_run(session)
@@ -366,7 +413,7 @@ def test_purge_fails_loudly_after_removing_what_it_could(
 
     def delete_unless_stuck(directory: Path) -> None:
         if directory == stuck_file.parents[1]:
-            raise PermissionError("locked")
+            raise refusal
         real_delete(directory)
 
     monkeypatch.setattr(tasks, "delete_run_directory", delete_unless_stuck)

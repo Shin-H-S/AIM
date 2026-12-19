@@ -7,7 +7,8 @@ import { expect, test } from "@playwright/test";
 
 test("홈 하단의 링크로 개인정보 안내를 연다", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("contentinfo").getByRole("link", { name: "개인정보 안내" }).click();
+  // 홈의 footer는 main 안에 있어 contentinfo 역할을 갖지 않는다. 요소 이름으로 찾는다.
+  await page.locator("footer").getByRole("link", { name: "개인정보 안내" }).click();
 
   await expect(page).toHaveURL(/\/privacy$/);
   await expect(page.getByRole("heading", { level: 1, name: "개인정보 안내" })).toBeVisible();

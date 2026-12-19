@@ -16,6 +16,7 @@
 실행에 달린 아티팩트를 같은 규칙으로 다루려면 그 편이 단순하다.
 """
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import UUID
@@ -155,3 +156,38 @@ def delete_artifact_record(session: Session, *, artifact_id: UUID) -> None:
 
     session.delete(artifact)
     session.commit()
+
+
+# 한 번의 IN 절에 넣는 실행 id 수.
+RUN_ID_LOOKUP_BATCH_SIZE = 500
+
+
+def find_run_ids_without_record(
+    session: Session,
+    *,
+    run_model: type[CheckRun] | type[ScenarioRun],
+    run_ids: Collection[UUID],
+    batch_size: int = RUN_ID_LOOKUP_BATCH_SIZE,
+) -> set[UUID] | None:
+    """run_ids 가운데 그 표에 행이 없는 것. 표에 행이 하나도 없으면 None.
+
+    프로젝트나 시나리오를 지우면 실행 행은 외래 키를 따라 함께 지워지지만 그 실행의
+    파일은 디스크에 남는다. 정리 작업이 디스크의 폴더 이름을 넘겨, 지워도 되는 것을
+    여기서 묻는다.
+
+    표가 통째로 비어 있을 때 "전부 기록 없음"이 아니라 None("모른다")으로 답하는 이유:
+    복구 도중처럼 빈 데이터베이스에 붙은 상태에서 그렇게 답하면 결과 파일 전체가
+    지워진다. 실행이 하나도 없는 설치는 지울 폴더도 사실상 없으므로 잃는 것이 적다.
+    """
+    if session.scalar(select(run_model.id).limit(1)) is None:
+        return None
+
+    candidates = list(run_ids)
+    missing = set(candidates)
+    for start in range(0, len(candidates), batch_size):
+        batch = candidates[start : start + batch_size]
+        missing.difference_update(
+            session.scalars(select(run_model.id).where(run_model.id.in_(batch)))
+        )
+
+    return missing

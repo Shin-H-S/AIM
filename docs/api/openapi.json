@@ -2215,6 +2215,11 @@
             "title": "Scheduled Scans Enabled",
             "type": "boolean"
           },
+          "scheduled_scenarios_enabled": {
+            "default": false,
+            "title": "Scheduled Scenarios Enabled",
+            "type": "boolean"
+          },
           "scoring_preset": {
             "$ref": "#/components/schemas/ScoringPreset",
             "default": "service"
@@ -2341,6 +2346,10 @@
             "title": "Scheduled Scans Enabled",
             "type": "boolean"
           },
+          "scheduled_scenarios_enabled": {
+            "title": "Scheduled Scenarios Enabled",
+            "type": "boolean"
+          },
           "scoring_preset": {
             "$ref": "#/components/schemas/ScoringPreset"
           },
@@ -2367,6 +2376,7 @@
           "scoring_preset",
           "scan_interval_minutes",
           "scheduled_scans_enabled",
+          "scheduled_scenarios_enabled",
           "response_time_threshold_ms",
           "quality_score_threshold",
           "alert_email_enabled",
@@ -2503,6 +2513,17 @@
               }
             ],
             "title": "Scheduled Scans Enabled"
+          },
+          "scheduled_scenarios_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scheduled Scenarios Enabled"
           },
           "scoring_preset": {
             "anyOf": [

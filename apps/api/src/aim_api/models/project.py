@@ -89,6 +89,13 @@ class Project(Base):
         default=False,
         server_default=sa_false(),
     )
+    # 정기 검사 때 시나리오도 함께 돌릴지. scheduled_scans_enabled가 켜져 있을 때만 뜻이 있다.
+    scheduled_scenarios_enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=sa_false(),
+    )
     response_time_threshold_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=2000)
     quality_score_threshold: Mapped[int] = mapped_column(Integer, nullable=False, default=80)
     alert_email_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

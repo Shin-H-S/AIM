@@ -214,6 +214,41 @@ test.describe.serial("핵심 플로우", () => {
     await expect(page.getByText("인증됨", { exact: true })).toBeVisible();
   });
 
+  test("정기 검사에 시나리오 포함은 정기 검사를 켜야 고를 수 있고 저장하면 유지된다", async ({
+    page
+  }) => {
+    await logIn(page);
+    await openProjectSettings(page);
+    const scheduledScans = page.locator("#scheduled_scans_enabled");
+    const scheduledScenarios = page.locator("#scheduled_scenarios_enabled");
+
+    // 정기 검사가 꺼져 있으면 시나리오 포함은 고를 수 없다.
+    await expect(scheduledScans).not.toBeChecked();
+    await expect(scheduledScenarios).toBeDisabled();
+
+    await scheduledScans.check();
+    await scheduledScenarios.check();
+    await page.getByRole("button", { name: "프로젝트 저장" }).click();
+    await page.waitForURL("**/dashboard");
+
+    await openProjectSettings(page);
+    await expect(scheduledScans).toBeChecked();
+    await expect(scheduledScenarios).toBeChecked();
+
+    // 정기 검사를 끄면 시나리오 포함도 꺼진 값으로 저장된다 — 정기 검사를 다시 켜도
+    // 체크가 따라 돌아오지 않는다.
+    await scheduledScans.uncheck();
+    await expect(scheduledScenarios).not.toBeChecked();
+    await page.getByRole("button", { name: "프로젝트 저장" }).click();
+    await page.waitForURL("**/dashboard");
+
+    await openProjectSettings(page);
+    await expect(scheduledScans).not.toBeChecked();
+    await scheduledScans.check();
+    await expect(scheduledScenarios).toBeEnabled();
+    await expect(scheduledScenarios).not.toBeChecked();
+  });
+
   test("로그아웃하면 대시보드가 로그인으로 안내한다", async ({ page }) => {
     await logIn(page);
     // 로그아웃은 계정 드롭다운(aria-label="계정 메뉴") 안의 menuitem이다.

@@ -11,3 +11,4 @@
 - [0003. 노이즈를 아는 회귀 판정 — "직전보다 낮다"가 아니라 "평소를 벗어났다"](0003-noise-aware-regression-judgment.md) (2026-12-04)
 - [0004. 브라우저의 목적지는 URL이 아니라 연결하는 순간에 검사한다](0004-browser-egress-address-check.md) (2026-12-15)
 - [0005. 재측정으로 회귀 확정 — 낮게 나온 성능 점수는 다시 재 본 뒤에 회귀라고 한다](0005-confirm-regression-by-remeasuring.md) (2026-12-18)
+- [0006. 정기 검사의 시나리오 — 프로젝트가 켜면 함께 돌리고, 복구는 확인한 검사만 선언한다](0006-scenarios-in-scheduled-checks.md) (2026-12-19)

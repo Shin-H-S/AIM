@@ -27,7 +27,7 @@ uv run celery -A aim_worker.celery_app.celery_app worker --loglevel=INFO --pool=
 uv run celery -A aim_worker.celery_app.celery_app beat --loglevel=INFO
 ```
 
-Beat는 `SCAN_SCHEDULER_INTERVAL_SECONDS`(기본 60초) 주기로 `schedule_due_check_runs` task를 실행합니다. 이 task는 정기 스캔을 활성화(`scheduled_scans_enabled`, 기본 비활성)하고 소유권이 검증된 프로젝트 중 마지막 CheckRun 이후 `scan_interval_minutes`가 경과한 프로젝트를 찾아 `trigger_source="scheduled"`인 CheckRun을 생성하고 scan queue에 등록합니다. 검증되지 않은 프로젝트는 정기 스캔 대상에서 제외되며, `QUEUED`/`RUNNING`/`ANALYZING` 상태의 CheckRun이 남아 있는 프로젝트는 중복 실행과 큐 적체를 막기 위해 건너뜁니다. queue 등록에 실패한 scheduled CheckRun은 `FAILED`로 기록됩니다.
+Beat는 `SCAN_SCHEDULER_INTERVAL_SECONDS`(기본 60초) 주기로 `schedule_due_check_runs` task를 실행합니다. 이 task는 정기 스캔을 활성화(`scheduled_scans_enabled`, 기본 비활성)하고 소유권이 검증된 프로젝트 중 마지막 CheckRun 이후 `scan_interval_minutes`가 경과한 프로젝트를 찾아 `trigger_source="scheduled"`인 CheckRun을 생성하고 scan queue에 등록합니다. 검증되지 않은 프로젝트는 정기 스캔 대상에서 제외되며, `QUEUED`/`RUNNING`/`ANALYZING` 상태의 CheckRun이 남아 있는 프로젝트는 중복 실행과 큐 적체를 막기 위해 건너뜁니다. queue 등록에 실패한 scheduled CheckRun은 `FAILED`로 기록됩니다. 프로젝트가 정기 검사에 시나리오 포함(`scheduled_scenarios_enabled`, 기본 비활성)을 켰다면 같은 트랜잭션에서 시나리오 실행을 함께 만들어 같은 queue에 등록합니다 — 어떤 시나리오가 들어가는지는 [docs/decisions/0006-scenarios-in-scheduled-checks.md](../../docs/decisions/0006-scenarios-in-scheduled-checks.md)에 있습니다.
 
 워커는 큐 두 개로 나뉘어 돕니다. `worker`가 `scans`(검사·시나리오)와 기본 큐(AI 리포트·알림·스케줄러·아티팩트 정리)를, `worker-agent`가 `agent`(조사)를 맡습니다.
 

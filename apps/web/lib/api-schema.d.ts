@@ -1459,6 +1459,11 @@ export interface components {
              * @default false
              */
             scheduled_scans_enabled: boolean;
+            /**
+             * Scheduled Scenarios Enabled
+             * @default false
+             */
+            scheduled_scenarios_enabled: boolean;
             /** @default service */
             scoring_preset: components["schemas"]["ScoringPreset"];
             /**
@@ -1520,6 +1525,8 @@ export interface components {
             scan_interval_minutes: number;
             /** Scheduled Scans Enabled */
             scheduled_scans_enabled: boolean;
+            /** Scheduled Scenarios Enabled */
+            scheduled_scenarios_enabled: boolean;
             scoring_preset: components["schemas"]["ScoringPreset"];
             /**
              * Service Url
@@ -1553,6 +1560,8 @@ export interface components {
             scan_interval_minutes?: number | null;
             /** Scheduled Scans Enabled */
             scheduled_scans_enabled?: boolean | null;
+            /** Scheduled Scenarios Enabled */
+            scheduled_scenarios_enabled?: boolean | null;
             scoring_preset?: components["schemas"]["ScoringPreset"] | null;
             /** Service Url */
             service_url?: string | null;

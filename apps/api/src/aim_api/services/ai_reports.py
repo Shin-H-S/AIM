@@ -80,8 +80,17 @@ def should_skip_llm_narrative(session: Session, *, report: AIDiagnosisReport) ->
 
     정기 검사 대부분은 "변화 없음"이라 LLM 서술의 정보 가치가 낮고 호출 비용만 남는다.
     배포·수동 검사, 게이트에 걸렸거나 이슈가 있는 검사는 지금처럼 LLM 서술을 받는다.
+
+    "시나리오 실행이 아직 끝나지 않았다"는 이슈로 세지 않는다. 그 리포트는 시나리오가 끝나면
+    다시 만들어지므로, 여기서 LLM을 부르면 곧 덮어쓸 서술에 비용을 쓴다. 끝난 뒤의 리포트에
+    이슈가 있으면 그때 서술을 받는다.
     """
-    if report.score.deployment_risk != AIDiagnosisDeploymentRisk.STABLE or report.top_issues:
+    if report.score.deployment_risk != AIDiagnosisDeploymentRisk.STABLE:
+        return False
+    if any(
+        not issue.id.startswith(ai_diagnosis_inputs.PENDING_SCENARIO_RUN_STATEMENT_ID_PREFIX)
+        for issue in report.top_issues
+    ):
         return False
 
     check_run = session.get(CheckRun, report.check_run_id)

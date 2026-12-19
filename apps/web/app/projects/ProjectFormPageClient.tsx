@@ -35,6 +35,7 @@ type ProjectFormState = {
   scoringPreset: ScoringPreset;
   scanIntervalMinutes: string;
   scheduledScansEnabled: boolean;
+  scheduledScenariosEnabled: boolean;
   responseTimeThresholdMs: string;
   qualityScoreThreshold: string;
 };
@@ -67,6 +68,7 @@ const initialForm: ProjectFormState = {
   scoringPreset: "service",
   scanIntervalMinutes: "60",
   scheduledScansEnabled: false,
+  scheduledScenariosEnabled: false,
   responseTimeThresholdMs: "2000",
   qualityScoreThreshold: "80"
 };
@@ -622,6 +624,42 @@ function ProjectForm({
             <span className="mt-1 block text-xs leading-5 text-slate-500 dark:text-slate-400">
               체크하면 인증된 상태에서 위 검사 주기로 자동 검사합니다. 기본은 수동 검사
               전용입니다.
+            </span>
+          </span>
+        </label>
+
+        <label
+          className="flex items-start gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4"
+          htmlFor="scheduled_scenarios_enabled"
+        >
+          <input
+            aria-describedby="scheduled_scenarios_enabled_help"
+            checked={form.scheduledScansEnabled && form.scheduledScenariosEnabled}
+            className="mt-1 h-4 w-4 accent-cyan-600"
+            disabled={!form.scheduledScansEnabled}
+            id="scheduled_scenarios_enabled"
+            name="scheduled_scenarios_enabled"
+            onChange={(event) =>
+              onChange({ ...form, scheduledScenariosEnabled: event.target.checked })
+            }
+            type="checkbox"
+          />
+          <span>
+            {/* 고를 수 없을 때 제목만 흐리게 한다 — 아래 설명은 왜 못 고르는지 알려 주므로 읽혀야 한다. */}
+            <span
+              className={`block text-sm font-semibold text-slate-700 dark:text-slate-200 ${
+                form.scheduledScansEnabled ? "" : "opacity-60"
+              }`}
+            >
+              정기 검사에 시나리오 포함
+            </span>
+            <span
+              className="mt-1 block text-xs leading-5 text-slate-500 dark:text-slate-400"
+              id="scheduled_scenarios_enabled_help"
+            >
+              {form.scheduledScansEnabled
+                ? "체크하면 정기 검사마다 활성 시나리오도 함께 실행합니다. 페이지 이동 주소가 모두 서비스 URL과 같은 호스트인 시나리오만 포함됩니다. 기본은 배포·수동 검사에서만 실행합니다."
+                : "정기 검사 사용을 켜면 선택할 수 있습니다."}
             </span>
           </span>
         </label>
@@ -1287,6 +1325,7 @@ function formFromProject(project: Project): ProjectFormState {
     scoringPreset: project.scoring_preset ?? "service",
     scanIntervalMinutes: String(project.scan_interval_minutes),
     scheduledScansEnabled: project.scheduled_scans_enabled,
+    scheduledScenariosEnabled: project.scheduled_scenarios_enabled,
     responseTimeThresholdMs: String(project.response_time_threshold_ms),
     qualityScoreThreshold: String(project.quality_score_threshold)
   };
@@ -1339,6 +1378,9 @@ function buildProjectPayload(
       scoring_preset: form.scoringPreset,
       scan_interval_minutes: scanIntervalMinutes,
       scheduled_scans_enabled: form.scheduledScansEnabled,
+      // 정기 검사가 꺼져 있으면 시나리오 포함도 끈 값으로 저장한다 — 정기 검사 없이는
+      // 뜻이 없는 설정이 켜진 채로 남지 않게.
+      scheduled_scenarios_enabled: form.scheduledScansEnabled && form.scheduledScenariosEnabled,
       response_time_threshold_ms: responseTimeThresholdMs,
       quality_score_threshold: qualityScoreThreshold
     }

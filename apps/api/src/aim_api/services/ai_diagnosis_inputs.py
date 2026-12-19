@@ -56,6 +56,10 @@ from aim_api.services.regression_judgments import (
     read_regression_judgments,
 )
 
+# 검사에 묶인 시나리오 실행이 아직 끝나지 않았다는 문장의 id 머리말. 이 문장은 검사에 문제가
+# 있다는 뜻이 아니라 리포트가 아직 임시라는 뜻이다 — 시나리오가 끝나면 리포트를 다시 만든다.
+PENDING_SCENARIO_RUN_STATEMENT_ID_PREFIX = "scenario-run-pending-"
+
 
 def build_ai_diagnosis_input(session: Session, *, check_run_id: UUID) -> AIDiagnosisInput:
     check_run = check_run_service.get_check_run_by_id(session, check_run_id=check_run_id)
@@ -554,7 +558,7 @@ def build_statements(
         if scenario_run.status in {ScenarioRunStatus.QUEUED, ScenarioRunStatus.RUNNING}:
             statements.append(
                 AIDiagnosisStatement(
-                    id=f"scenario-run-pending-{scenario_run.id}",
+                    id=f"{PENDING_SCENARIO_RUN_STATEMENT_ID_PREFIX}{scenario_run.id}",
                     statement_type=AIDiagnosisStatementType.UNKNOWN_CAUSE,
                     severity=AIDiagnosisSeverity.WARNING,
                     category="functional_stability",

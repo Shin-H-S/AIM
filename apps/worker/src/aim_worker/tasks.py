@@ -1,12 +1,12 @@
 import logging
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 from aim_api.config import get_settings
 from aim_api.database import SessionLocal
-from aim_api.models.check_run import CheckRunStatus
+from aim_api.models.check_run import CheckRun, CheckRunStatus
 from aim_api.models.project import Project
 from aim_api.models.scanner_result import AvailabilityResult, LighthouseResult, ScoreResult
 from aim_api.models.scenario import ScenarioRun, ScenarioRunStatus, StepResultStatus
@@ -39,8 +39,14 @@ from sqlalchemy.orm import Session
 
 from aim_worker.agent import investigation as agent_investigation_service
 from aim_worker.artifacts import (
+    CHECK_RUN_DIRECTORY,
+    SCENARIO_RUN_DIRECTORY,
+    RunDirectory,
     StoredArtifact,
     delete_local_artifact,
+    delete_run_directory,
+    list_run_directories,
+    newest_modification,
     store_binary_artifact,
     store_json_artifact,
 )
@@ -63,6 +69,7 @@ SCHEDULED_CHECK_RUN_ENQUEUE_FAILED_REASON = "Scan queue is unavailable."
 AGENT_INVESTIGATION_FAILED_MESSAGE = "Failed to run agent investigation for check run."
 AGENT_INVESTIGATION_ENQUEUE_FAILED_MESSAGE = "Failed to enqueue agent investigation task."
 ARTIFACT_PURGE_FAILED_MESSAGE = "Failed to purge expired artifacts."
+ORPHANED_RUN_DIRECTORY_PURGE_FAILED_MESSAGE = "Failed to remove orphaned run directories."
 REMEASUREMENT_FAILED_REASON = "Lighthouse remeasurement failed."
 REMEASUREMENT_ERROR_MESSAGE = "Performance remeasurement raised an error."
 REMEASUREMENT_SKIPPED_MESSAGE = "Skipped performance remeasurement: not enough time left."
@@ -73,6 +80,14 @@ CHECK_RUN_TIME_LIMIT_SECONDS = 300
 REMEASURE_RESERVE_SECONDS = 30
 # 이보다 짧게밖에 줄 수 없으면 다시 재지 않는다. 측정 한 번은 보통 13초 안팎이다.
 REMEASURE_MIN_TIMEOUT_SECONDS = 45
+# 기록이 없는 실행 폴더라도 마지막으로 쓰인 지 이만큼은 지나야 지운다. 실행 행이 방금
+# 지워졌어도 그 실행의 작업은 아직 파일을 쓰고 있을 수 있다(작업 제한 시간은 5분).
+ORPHANED_RUN_DIRECTORY_GRACE_PERIOD = timedelta(hours=1)
+# 실행 폴더 종류마다, 그 폴더 이름(실행 id)이 살아 있는지 물어볼 표.
+RUN_MODEL_BY_DIRECTORY: dict[str, type[CheckRun] | type[ScenarioRun]] = {
+    CHECK_RUN_DIRECTORY: CheckRun,
+    SCENARIO_RUN_DIRECTORY: ScenarioRun,
+}
 logger = logging.getLogger(__name__)
 
 
@@ -85,7 +100,7 @@ def store_failure_screenshot_artifact(
     if payload is None:
         return None
 
-    storage_path = f"scenario-runs/{scenario_run_id}/steps/{step_order}/failure.png"
+    storage_path = f"{SCENARIO_RUN_DIRECTORY}/{scenario_run_id}/steps/{step_order}/failure.png"
     return store_binary_artifact(
         artifact_type="scenario_failure_screenshot",
         storage_path=storage_path,
@@ -379,13 +394,109 @@ def deliver_pending_email_alerts() -> dict[str, int]:
     }
 
 
+def purge_orphaned_run_directories(session: Session, *, now: datetime, limit: int) -> int:
+    """기록이 없는 실행 폴더를 지우고 지운 개수를 돌려준다.
+
+    프로젝트나 시나리오를 지우면 그 검사·시나리오 실행의 행과 아티팩트 행은 외래 키를
+    따라 함께 지워지지만 파일은 남는다. 아티팩트 행이 없으니 보존 기간 정리도 그 파일을
+    찾지 못한다. 여기서는 반대 방향으로 찾는다 — 디스크의 실행 폴더 가운데 실행 행이
+    없는 것.
+
+    지우지 않는 것: 실행 행이 있는 폴더, 마지막으로 쓰인 지 유예 시간이 안 된 폴더,
+    이름이 실행 id가 아닌 항목(list_run_directories), 그리고 실행 표가 통째로 비어
+    있을 때의 그 종류 전체(find_run_ids_without_record).
+
+    지우지 못했거나 확인하지 못한 폴더가 있으면, 할 수 있는 것을 모두 한 뒤에 실패로
+    끝낸다. 조용히 넘어가면 지워야 할 파일이 남아 있다는 것을 아무도 모른다. 표가 비어
+    확인하지 못한 경우도 여기에 든다 — 복구 도중일 수도 있지만, 그 표의 마지막 행까지
+    지워진 뒤라면 남은 폴더는 지워야 할 파일이다. 어느 쪽인지는 운영자가 본다.
+    """
+    cutoff = now - ORPHANED_RUN_DIRECTORY_GRACE_PERIOD
+    deleted_count = 0
+    failed_count = 0
+    unchecked_count = 0
+
+    for kind, run_model in RUN_MODEL_BY_DIRECTORY.items():
+        directories = list_run_directories(kind)
+        if not directories:
+            continue
+
+        recordless_run_ids = artifact_retention_service.find_run_ids_without_record(
+            session,
+            run_model=run_model,
+            run_ids=[directory.run_id for directory in directories],
+        )
+        if recordless_run_ids is None:
+            waiting_count = count_directories_past_grace(directories, cutoff=cutoff)
+            if waiting_count:
+                unchecked_count += waiting_count
+                logger.warning(
+                    "Skipped orphaned run directory cleanup because the run table is empty.",
+                    extra={"run_directory": kind, "directory_count": waiting_count},
+                )
+            continue
+
+        for directory in directories:
+            if deleted_count >= limit:
+                break
+            if directory.run_id not in recordless_run_ids:
+                continue
+
+            try:
+                if newest_modification(directory.path) > cutoff:
+                    continue
+                delete_run_directory(directory.path)
+            except (OSError, ValueError):
+                # ValueError는 delete_run_directory가 경로를 믿지 못해 거절한 것이다.
+                failed_count += 1
+                logger.exception(
+                    "Failed to remove an orphaned run directory.",
+                    extra={"run_directory": kind, "run_id": str(directory.run_id)},
+                )
+                continue
+
+            deleted_count += 1
+
+    logger.info(
+        "Removed orphaned run directories.",
+        extra={
+            "deleted_orphan_directory_count": deleted_count,
+            "failed_orphan_directory_count": failed_count,
+            "unchecked_orphan_directory_count": unchecked_count,
+        },
+    )
+    problems: list[str] = []
+    if failed_count:
+        problems.append(f"{failed_count} could not be removed")
+    if unchecked_count:
+        problems.append(f"{unchecked_count} left in place because their run table is empty")
+    if problems:
+        raise RuntimeError(f"Orphaned run directories need attention: {'; '.join(problems)}.")
+
+    return deleted_count
+
+
+def count_directories_past_grace(directories: list[RunDirectory], *, cutoff: datetime) -> int:
+    """마지막으로 쓰인 지 유예 시간이 지난 폴더의 수. 시각을 읽지 못한 폴더도 센다."""
+    count = 0
+    for directory in directories:
+        try:
+            if newest_modification(directory.path) > cutoff:
+                continue
+        except OSError:
+            pass
+        count += 1
+
+    return count
+
+
 @celery_app.task(  # type: ignore[untyped-decorator]
     name=PURGE_EXPIRED_ARTIFACTS_TASK_NAME,
     soft_time_limit=240,
     time_limit=300,
 )
 def purge_expired_artifacts() -> dict[str, int]:
-    """보존 기간이 지난 아티팩트의 파일과 레코드를 지운다.
+    """보존 기간이 지난 아티팩트의 파일과 레코드를 지우고, 기록 없는 실행 폴더를 지운다.
 
     삭제 순서는 파일 → 레코드다. 반대로 하면 레코드가 사라진 뒤 파일 삭제가
     실패했을 때 그 파일을 다시 찾아낼 방법이 없어 영구 고아가 된다. 이 순서면
@@ -393,6 +504,9 @@ def purge_expired_artifacts() -> dict[str, int]:
 
     레코드마다 커밋하는 이유도 같다 — 배치 도중 실패해도 이미 지운 파일의
     레코드는 남지 않는다.
+
+    기록 없는 실행 폴더는 그 뒤에 따로 지운다(purge_orphaned_run_directories). 그
+    단계가 실패해도 앞에서 지운 것은 이미 커밋돼 있다.
     """
     settings = get_settings()
     policy = artifact_retention_service.ArtifactRetentionPolicy(
@@ -439,10 +553,22 @@ def purge_expired_artifacts() -> dict[str, int]:
         },
     )
 
+    with SessionLocal() as session:
+        try:
+            deleted_orphan_directory_count = purge_orphaned_run_directories(
+                session,
+                now=datetime.now(UTC),
+                limit=settings.artifact_purge_batch_size,
+            )
+        except Exception:
+            logger.exception(ORPHANED_RUN_DIRECTORY_PURGE_FAILED_MESSAGE)
+            raise
+
     return {
         "deleted_record_count": deleted_record_count,
         "deleted_file_count": deleted_file_count,
         "missing_file_count": missing_file_count,
+        "deleted_orphan_directory_count": deleted_orphan_directory_count,
     }
 
 

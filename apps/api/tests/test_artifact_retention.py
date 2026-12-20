@@ -264,3 +264,78 @@ def test_incident_retention_shorter_than_default_is_rejected() -> None:
 def test_zero_retention_is_rejected() -> None:
     with pytest.raises(ValueError, match="at least one day"):
         artifact_retention.ArtifactRetentionPolicy(default_days=0, incident_days=90)
+
+
+def test_run_ids_without_a_record_are_the_ones_missing_from_the_table(session: Session) -> None:
+    project = create_project(session)
+    kept = create_check_run(session, project=project)
+    session.commit()
+    gone = uuid4()
+
+    missing = artifact_retention.find_run_ids_without_record(
+        session, run_model=CheckRun, run_ids=[kept.id, gone]
+    )
+
+    assert missing == {gone}
+
+
+def test_run_ids_without_a_record_are_looked_up_in_the_table_of_their_own_kind(
+    session: Session,
+) -> None:
+    """검사 id가 시나리오 실행 표에 없다고 해서 기록 없는 검사는 아니다."""
+    project = create_project(session)
+    check_run = create_check_run(session, project=project)
+    scenario_run = create_scenario_run(
+        session, project=project, status=ScenarioRunStatus.COMPLETED.value
+    )
+    session.commit()
+
+    assert (
+        artifact_retention.find_run_ids_without_record(
+            session, run_model=CheckRun, run_ids=[check_run.id]
+        )
+        == set()
+    )
+    assert artifact_retention.find_run_ids_without_record(
+        session, run_model=ScenarioRun, run_ids=[check_run.id, scenario_run.id]
+    ) == {check_run.id}
+
+
+def test_no_run_ids_are_reported_missing_when_none_are_asked_about(session: Session) -> None:
+    project = create_project(session)
+    create_check_run(session, project=project)
+    session.commit()
+
+    assert (
+        artifact_retention.find_run_ids_without_record(session, run_model=CheckRun, run_ids=[])
+        == set()
+    )
+
+
+@pytest.mark.parametrize("run_model", [CheckRun, ScenarioRun])
+def test_an_empty_run_table_gives_no_answer_about_missing_records(
+    session: Session, run_model: type[CheckRun] | type[ScenarioRun]
+) -> None:
+    """표가 통째로 비어 있으면 "전부 기록 없음"이 아니라 "모른다"로 답한다.
+
+    복구 도중의 빈 데이터베이스에 붙은 워커가 결과 폴더 전체를 지우지 않게 하는 장치다.
+    """
+    assert (
+        artifact_retention.find_run_ids_without_record(
+            session, run_model=run_model, run_ids=[uuid4()]
+        )
+        is None
+    )
+
+
+def test_run_ids_are_checked_in_batches(session: Session) -> None:
+    project = create_project(session)
+    kept = [create_check_run(session, project=project).id for _ in range(3)]
+    session.commit()
+    gone = [uuid4() for _ in range(4)]
+
+    missing = artifact_retention.find_run_ids_without_record(
+        session, run_model=CheckRun, run_ids=[*kept, *gone], batch_size=2
+    )
+
+    assert missing == set(gone)

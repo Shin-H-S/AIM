@@ -1,11 +1,20 @@
 import hashlib
 import json
+import os
+import shutil
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 from aim_api.config import get_settings
+
+# 아티팩트 루트 바로 아래의 두 폴더. 그 아래에 실행 id 이름의 폴더가 하나씩 생긴다.
+# 쓰는 쪽과 정리하는 쪽이 같은 이름을 보도록 한곳에 둔다.
+CHECK_RUN_DIRECTORY = "check-runs"
+SCENARIO_RUN_DIRECTORY = "scenario-runs"
+RUN_DIRECTORIES = (CHECK_RUN_DIRECTORY, SCENARIO_RUN_DIRECTORY)
 
 
 @dataclass(frozen=True)
@@ -31,7 +40,7 @@ def store_json_artifact(
         indent=2,
         sort_keys=True,
     ).encode("utf-8")
-    storage_path = f"check-runs/{check_run_id}/{relative_path}"
+    storage_path = f"{CHECK_RUN_DIRECTORY}/{check_run_id}/{relative_path}"
     return store_binary_artifact(
         artifact_type=artifact_type,
         storage_path=storage_path,
@@ -101,3 +110,83 @@ def prune_empty_parents(directory: Path, root: Path) -> None:
             # 비어 있지 않거나 이미 사라졌다 — 더 올라갈 이유가 없다.
             return
         current = current.parent
+
+
+@dataclass(frozen=True)
+class RunDirectory:
+    """아티팩트 루트 아래에서 실행 하나의 파일이 모이는 폴더."""
+
+    run_id: UUID
+    path: Path
+
+
+def parse_run_id(name: str) -> UUID | None:
+    """폴더 이름이 우리가 쓰는 실행 id 표기일 때만 그 id를 돌려준다.
+
+    쓰는 쪽은 str(uuid) 한 가지 표기만 쓴다. 같은 값의 다른 표기(대문자, 중괄호,
+    하이픈 없음)는 우리가 만든 폴더가 아니다.
+    """
+    try:
+        run_id = UUID(name)
+    except ValueError:
+        return None
+
+    return run_id if str(run_id) == name else None
+
+
+def list_run_directories(kind: str) -> list[RunDirectory]:
+    """`{루트}/{kind}` 바로 아래에서 이름이 실행 id인 실제 폴더를 돌려준다.
+
+    파일, 다른 이름의 폴더, 링크는 건너뛴다. 링크를 폴더로 치면 정리 단계가 루트 밖의
+    폴더를 지울 대상으로 보게 된다.
+    """
+    if kind not in RUN_DIRECTORIES:
+        raise ValueError("Unknown run directory.")
+
+    kind_root = Path(get_settings().artifact_local_root) / kind
+    if not kind_root.is_dir():
+        return []
+
+    directories: list[RunDirectory] = []
+    with os.scandir(kind_root) as entries:
+        for entry in entries:
+            if entry.is_symlink() or entry.is_junction():
+                continue
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            run_id = parse_run_id(entry.name)
+            if run_id is None:
+                continue
+            directories.append(RunDirectory(run_id=run_id, path=Path(entry.path)))
+
+    return sorted(directories, key=lambda directory: directory.path.name)
+
+
+def newest_modification(directory: Path) -> datetime:
+    """폴더와 그 안의 모든 항목 가운데 가장 최근의 수정 시각.
+
+    폴더 자체의 수정 시각만 보면 안 된다 — 깊은 곳에 파일이 새로 쓰여도 맨 위 폴더의
+    시각은 바뀌지 않는다.
+    """
+    newest = os.lstat(directory).st_mtime
+    for parent, directory_names, file_names in os.walk(directory, followlinks=False):
+        for name in (*directory_names, *file_names):
+            newest = max(newest, os.lstat(os.path.join(parent, name)).st_mtime)
+
+    return datetime.fromtimestamp(newest, UTC)
+
+
+def delete_run_directory(directory: Path) -> None:
+    """실행 폴더를 통째로 지운다. `{루트}/{실행 폴더}/{이름}` 꼴이 아니면 지우지 않는다.
+
+    되돌릴 수 없는 삭제라 부르는 쪽의 목록을 믿지 않고 여기서 한 번 더 확인한다.
+    """
+    artifact_root = Path(get_settings().artifact_local_root).resolve()
+    if directory.is_symlink():
+        raise ValueError("Run directory is a link.")
+
+    resolved = directory.resolve()
+    if resolved.parent.parent != artifact_root or resolved.parent.name not in RUN_DIRECTORIES:
+        raise ValueError("Run directory is outside the artifact run folders.")
+
+    shutil.rmtree(resolved)

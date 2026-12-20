@@ -34,6 +34,16 @@ Dashboard는 Project 생성 화면, Project 설정/domain verification 화면, C
 
 가입 성공 시 같은 자격 증명으로 자동 로그인하고 첫 Project 생성 화면으로 이동합니다. 중복 이메일, 입력값 오류, API 연결 실패를 명시적으로 안내합니다.
 
+## 개인정보 안내
+
+다음 경로는 로그인 없이 열리며, 홈 하단과 가입 화면에서 갈 수 있습니다.
+
+```text
+/privacy
+```
+
+무엇을 저장하고, 어디로 보내고, 얼마나 두고, 어떻게 지우는지 적은 글입니다. 문장은 서비스가 실제로 하는 일을 옮긴 것이므로 그 동작을 바꾸는 변경에서 함께 고칩니다. 글 속의 숫자는 `lib/privacyFacts.ts`에 있고 테스트가 서버 설정과 비교합니다. 문의·삭제 요청 주소는 `lib/contact.ts`에 있습니다.
+
 ## Project 생성 페이지
 
 다음 경로에서 새 Project를 생성할 수 있습니다.
@@ -42,7 +52,7 @@ Dashboard는 Project 생성 화면, Project 설정/domain verification 화면, C
 /projects/new
 ```
 
-페이지는 service URL, environment, description, scan interval, response time threshold, quality score threshold와 정기 스캔 활성화 여부를 입력받습니다. 정기 스캔은 기본 비활성이며, 체크하면 verified 프로젝트에 한해 scan interval 주기로 자동 CheckRun이 실행됩니다. URL은 클라이언트에서 기본 형식을 확인하고, API에서 SSRF-safe validation을 다시 수행합니다. 생성 성공 후 Project 설정 화면으로 이동합니다.
+페이지는 service URL, environment, description, scan interval(30분 이상), response time threshold, quality score threshold와 정기 스캔 활성화 여부를 입력받습니다. 한 계정의 Project가 10개면 생성이 거절되고 그 이유를 안내합니다. 정기 스캔은 기본 비활성이며, 체크하면 verified 프로젝트에 한해 scan interval 주기로 자동 CheckRun이 실행됩니다. URL은 클라이언트에서 기본 형식을 확인하고, API에서 SSRF-safe validation을 다시 수행합니다. 생성 성공 후 Project 설정 화면으로 이동합니다.
 
 ## Project 설정과 domain verification 페이지
 

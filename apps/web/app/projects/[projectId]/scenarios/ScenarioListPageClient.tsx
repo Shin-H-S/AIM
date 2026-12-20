@@ -19,6 +19,7 @@ import {
   type UpdateScenarioResult
 } from "@/lib/api";
 import { hasSession, notifySessionChanged } from "@/lib/auth";
+import { MAX_MANUAL_SCENARIO_RUNS_PER_HOUR, MAX_SCENARIOS_PER_PROJECT } from "@/lib/limits";
 import { runStatusLabel } from "@/lib/statusLabels";
 import {
   LinkButton,
@@ -66,6 +67,7 @@ type ScenarioCreateState =
   | "creating"
   | "success"
   | "invalid"
+  | "limit-reached"
   | "unauthorized"
   | "not-found"
   | "unavailable";
@@ -429,6 +431,14 @@ export function ScenarioListPageClient({ projectId }: { projectId: string }) {
             tone="danger"
             title="시나리오 실행 생성 실패"
             description="비활성 시나리오는 실행할 수 없습니다."
+          />
+        )}
+
+        {createdRunResult?.state === "rate-limited" && (
+          <Notice
+            tone="danger"
+            title="시나리오 실행 횟수 한도"
+            description={`직접 실행하는 시나리오는 한 계정에서 1시간에 ${MAX_MANUAL_SCENARIO_RUNS_PER_HOUR}번까지입니다. 늦어도 1시간 뒤에 다시 실행할 수 있습니다.`}
           />
         )}
 
@@ -1294,6 +1304,7 @@ const scenarioCreateStateMessage: Record<
   string
 > = {
   invalid: "입력값을 확인하세요. 동작별 필수 대상, 값, 제한 시간을 채워야 합니다.",
+  "limit-reached": `한 프로젝트에 시나리오는 ${MAX_SCENARIOS_PER_PROJECT}개까지 만들 수 있습니다(꺼 둔 시나리오 포함). 쓰지 않는 시나리오를 삭제한 뒤 다시 시도하세요.`,
   unauthorized: "로그인 세션이 만료되었습니다. 다시 로그인한 뒤 시도하세요.",
   "not-found": "프로젝트를 찾을 수 없습니다. 대시보드에서 프로젝트 상태를 다시 확인하세요.",
   unavailable: "시나리오 생성에 실패했습니다. 잠시 후 다시 시도하세요."

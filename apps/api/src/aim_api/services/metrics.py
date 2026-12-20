@@ -175,7 +175,7 @@ def collect_scheduled_overdue_count(session: Session, *, now: datetime) -> float
     for project in eligible_projects:
         baseline = latest_run_at.get(project.id) or project.updated_at
         deadline = scan_scheduling.as_utc(baseline) + timedelta(
-            minutes=2 * project.scan_interval_minutes
+            minutes=2 * scan_scheduling.effective_scan_interval_minutes(project)
         )
         if deadline <= now:
             overdue += 1

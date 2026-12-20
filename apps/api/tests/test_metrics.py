@@ -389,3 +389,22 @@ def test_a_never_scanned_project_is_graded_from_its_last_config_change(
     session.commit()
     stale = get_metric(collect_metrics(session), "aim_scheduled_scans_overdue")
     assert stale.samples == [({}, 1.0)]
+
+
+def test_overdue_grades_a_too_short_stored_interval_by_the_floor(session: Session) -> None:
+    """스케줄러가 30분으로 보는 프로젝트를 지표가 5분 주기로 보고 밀렸다고 하면 오탐이다."""
+    project = create_project(session)
+    project.scheduled_scans_enabled = True
+    project.scan_interval_minutes = 5
+    session.commit()
+    check_run = add_check_run(session, project=project)
+    check_run.created_at = datetime.now(UTC) - timedelta(minutes=45)
+    session.commit()
+
+    quiet = get_metric(collect_metrics(session), "aim_scheduled_scans_overdue")
+    assert quiet.samples == [({}, 0.0)]
+
+    check_run.created_at = datetime.now(UTC) - timedelta(minutes=61)
+    session.commit()
+    overdue = get_metric(collect_metrics(session), "aim_scheduled_scans_overdue")
+    assert overdue.samples == [({}, 1.0)]

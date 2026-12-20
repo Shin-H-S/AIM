@@ -13,6 +13,8 @@ from pydantic import (
     model_validator,
 )
 
+from aim_api.limits import MIN_SCAN_INTERVAL_MINUTES
+
 
 class ProjectEnvironment(StrEnum):
     DEVELOPMENT = "development"
@@ -50,7 +52,7 @@ class ProjectBase(BaseModel):
     description: str | None = Field(default=None, max_length=1000)
     environment: ProjectEnvironment = ProjectEnvironment.DEVELOPMENT
     scoring_preset: ScoringPreset = ScoringPreset.SERVICE
-    scan_interval_minutes: int = Field(default=60, ge=1, le=43_200)
+    scan_interval_minutes: int = Field(default=60, ge=MIN_SCAN_INTERVAL_MINUTES, le=43_200)
     scheduled_scans_enabled: bool = False
     scheduled_scenarios_enabled: bool = False
     response_time_threshold_ms: int = Field(default=2_000, ge=1, le=600_000)
@@ -104,7 +106,7 @@ class ProjectUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=1000)
     environment: ProjectEnvironment | None = None
     scoring_preset: ScoringPreset | None = None
-    scan_interval_minutes: int | None = Field(default=None, ge=1, le=43_200)
+    scan_interval_minutes: int | None = Field(default=None, ge=MIN_SCAN_INTERVAL_MINUTES, le=43_200)
     scheduled_scans_enabled: bool | None = None
     scheduled_scenarios_enabled: bool | None = None
     response_time_threshold_ms: int | None = Field(default=None, ge=1, le=600_000)

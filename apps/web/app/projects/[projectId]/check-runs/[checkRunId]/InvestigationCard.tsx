@@ -8,8 +8,10 @@ export type InvestigationCardState =
   | "missing"
   | "requested"
   | "unauthorized"
+  | "rate-limited"
   | "error";
 
+import { MAX_MANUAL_CHECK_RUNS_PER_HOUR } from "@/lib/limits";
 import { rootCauseLabel } from "@/lib/statusLabels";
 
 const ROOT_CAUSE_KEYS = [
@@ -217,6 +219,11 @@ export function InvestigationCard({
       ) : state === "unauthorized" ? (
         <p className="mt-2 text-sm font-semibold leading-6 text-rose-600 dark:text-rose-400">
           토큰이 없거나 만료되었거나, 이 조사에 접근할 권한이 없습니다.
+        </p>
+      ) : state === "rate-limited" ? (
+        <p className="mt-2 break-keep text-sm font-semibold leading-6 text-rose-600 dark:text-rose-400">
+          조사는 검사를 다시 돌리므로 직접 시작하는 검사와 함께 셉니다. 한 계정에서 1시간에{" "}
+          {MAX_MANUAL_CHECK_RUNS_PER_HOUR}번까지이고, 늦어도 1시간 뒤에 다시 요청할 수 있습니다.
         </p>
       ) : state === "error" ? (
         <p className="mt-2 text-sm font-semibold leading-6 text-rose-600 dark:text-rose-400">

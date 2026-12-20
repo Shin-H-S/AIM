@@ -53,6 +53,7 @@ HTTPS로 실서비스 중이며, **AIM 자신을 첫 프로젝트로 등록해 �
 | 🕵️ **조사 에이전트** | 인시던트에 자동으로 붙어 원인을 7유형으로 판별 — 확정 신호는 규칙이 즉시 결론, 애매한 실패만 LLM 판별(실패 스크린샷 vision 증거 동봉), 조사당 재검사 1회로 일시 현상 배제 |
 | ⏰ **정기 스캔 & 알림** | Celery Beat 주기 스캔(프로젝트별 opt-in, 시나리오 포함도 opt-in), incident 감지와 Slack/Discord webhook·이메일(opt-in) 알림 |
 | 🚀 **배포 연동 (Deploy hook)** | 프로젝트 스코프 API 토큰으로 CI가 배포 직후 검사를 자동 트리거, 커밋 SHA 추적 |
+| 🧱 **계정별 사용 한도 & 개인정보 안내** | 검사 주기 30분 이상, 계정당 프로젝트 10개, 직접 시작하는 검사와 조사 요청 1시간 20회 — 한 계정이 화면과 API로 걸 수 있는 검사 부하에 상한을 둠. 무엇을 저장하고 어디로 보내고 어떻게 지우는지는 `/privacy`에 공개 |
 
 ## 사용 기술
 
@@ -195,4 +196,4 @@ uv run alembic -c migrations/alembic.ini upgrade head
 ## 문서
 
 - [API 명세와 동작](apps/api/README.md) · [Worker 파이프라인](apps/worker/README.md) · [Web 화면 구성](apps/web/README.md)
-- [시스템 아키텍처](docs/architecture/) · [배포 가이드](docs/deployment/vm-compose.md) · [복구 런북](docs/deployment/restore-runbook.md) · [개발 규칙](AGENTS.md)
+- [시스템 아키텍처](docs/architecture/) · [배포 가이드](docs/deployment/vm-compose.md) · [복구 런북](docs/deployment/restore-runbook.md) · [계정 삭제 요청 처리](docs/deployment/account-deletion.md) · [개발 규칙](AGENTS.md)

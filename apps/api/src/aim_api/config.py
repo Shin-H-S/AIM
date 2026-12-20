@@ -56,7 +56,9 @@ class Settings(BaseSettings):
     password_reset_token_expire_minutes: int = 30
     # 가입 인증 메일 링크 유효 시간. 재발송 수단이 있으므로 하루면 충분하다.
     email_verification_token_expire_minutes: int = 60 * 24
-    # 비인증 엔드포인트(로그인·가입·재설정·배포 훅)의 IP당 분당 한도 사용 여부.
+    # 요청 한도 사용 여부. 비인증 엔드포인트(로그인·가입·재설정·배포 훅)의 IP당 분당
+    # 한도와, 로그인한 계정의 시간당 실행 한도(직접 시작하는 검사·조사 요청·시나리오
+    # 실행)가 이 스위치 하나를 함께 쓴다.
     rate_limit_enabled: bool = True
     # 시나리오 {{secret:NAME}} 참조를 해석할 파일. 한 줄이 "<프로젝트 id>.NAME=VALUE"다
     # (환경변수보다 후순위).

@@ -158,9 +158,11 @@ def test_deploy_hook_is_rate_limited(
 class RecordingNotifier:
     def __init__(self) -> None:
         self.titles: list[str] = []
+        self.details: list[str] = []
 
     def __call__(self, *, title: str, detail: str, request_id: str | None = None) -> None:
         self.titles.append(title)
+        self.details.append(detail)
 
 
 def test_fail_open_notifies_once_per_outage(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -175,6 +177,21 @@ def test_fail_open_notifies_once_per_outage(monkeypatch: pytest.MonkeyPatch) -> 
     assert limiter.hit(key="rate-limit:test:ip", limit=1, window_seconds=60) is True
 
     assert notifier.titles == ["Rate limiter fail-open"]
+
+
+def test_fail_open_alert_names_the_account_run_limits_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """같은 한도기가 계정당 실행 한도도 센다. 알림이 로그인·가입만 말하면 범위를 잘못 안다."""
+    notifier = RecordingNotifier()
+    monkeypatch.setattr(rate_limit, "notify_ops_in_background", notifier)
+    limiter = RedisRateLimiter("redis://127.0.0.1:1/0")
+
+    limiter.hit(key="rate-limit:test:ip", limit=1, window_seconds=60)
+
+    assert len(notifier.details) == 1
+    assert "login" in notifier.details[0]
+    assert "per-account run limits" in notifier.details[0]
 
 
 def test_recovery_notifies_and_rearms(monkeypatch: pytest.MonkeyPatch) -> None:

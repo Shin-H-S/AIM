@@ -207,6 +207,44 @@ def test_due_check_respects_per_project_interval(session: Session) -> None:
     assert list_due_project_ids(session) == [frequent_project.id]
 
 
+def test_interval_stored_below_the_floor_is_scheduled_at_the_floor(session: Session) -> None:
+    """API를 거치지 않고 들어온 짧은 주기는 하한(30분)으로 본다."""
+    project = create_project(session, scan_interval_minutes=5)
+    create_check_run(
+        session,
+        project=project,
+        status=CheckRunStatus.COMPLETED,
+        created_at=NOW - timedelta(minutes=29),
+    )
+
+    assert list_due_project_ids(session) == []
+
+
+def test_interval_stored_below_the_floor_becomes_due_once_the_floor_has_passed(
+    session: Session,
+) -> None:
+    project = create_project(session, scan_interval_minutes=5)
+    create_check_run(
+        session,
+        project=project,
+        status=CheckRunStatus.COMPLETED,
+        created_at=NOW - timedelta(minutes=30),
+    )
+
+    assert list_due_project_ids(session) == [project.id]
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"), [(1, 30), (29, 30), (30, 30), (31, 31), (360, 360)]
+)
+def test_effective_scan_interval_never_goes_below_the_floor(
+    session: Session, stored: int, expected: int
+) -> None:
+    project = create_project(session, scan_interval_minutes=stored)
+
+    assert scan_scheduling.effective_scan_interval_minutes(project) == expected
+
+
 def test_create_scheduled_check_run_records_trigger_source(session: Session) -> None:
     project = create_project(session)
 

@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from aim_api.database import get_db
 from aim_api.dependencies import get_current_user
+from aim_api.limits import MANUAL_RUN_WINDOW_SECONDS, MAX_MANUAL_CHECK_RUNS_PER_HOUR
 from aim_api.models.user import User
 from aim_api.schemas.ai_diagnosis import AIReportRead
 from aim_api.schemas.check_run import (
@@ -33,8 +34,19 @@ from aim_api.services import scan_queue
 from aim_api.services import scanner_results as scanner_result_service
 from aim_api.services import scenarios as scenario_service
 from aim_api.services import score_results as score_result_service
+from aim_api.services.rate_limit import account_rate_limited
 
 router = APIRouter(prefix="/projects/{project_id}/check-runs", tags=["check-runs"])
+
+# 직접 시작하는 검사의 계정당 한도. 정기 검사와 배포 훅은 이 길을 지나지 않으므로 세지
+# 않는다. 검사 하나가 워커 자리를 몇 분씩 쓰고 그 자리를 모든 프로젝트가 함께 쓴다.
+# 결과 화면에서 요청하는 조사도 검사를 다시 돌리므로 같은 한도에서 센다
+# (routers/agent_investigations.py).
+manual_check_run_rate_limit = account_rate_limited(
+    "manual-check-run",
+    limit=MAX_MANUAL_CHECK_RUNS_PER_HOUR,
+    window_seconds=MANUAL_RUN_WINDOW_SECONDS,
+)
 
 
 def check_run_not_found() -> HTTPException:
@@ -119,7 +131,12 @@ def require_check_run_for_user(
     return CheckRunRead.model_validate(check_run)
 
 
-@router.post("", response_model=CheckRunRead, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    response_model=CheckRunRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(manual_check_run_rate_limit)],
+)
 def create_check_run(
     project_id: UUID,
     payload: CheckRunCreate,

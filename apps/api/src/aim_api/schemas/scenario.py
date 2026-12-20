@@ -20,8 +20,8 @@ class TestStepAction(StrEnum):
     TAKE_SCREENSHOT = "take_screenshot"
 
 
-# fill 값의 시크릿 참조 문법. DB에는 참조만 저장되고 실제 값은 워커가 실행 시점에
-# SCENARIO_SECRET_<NAME> 환경변수(또는 시크릿 파일)에서 주입한다.
+# fill 값의 시크릿 참조 문법. DB에는 참조만 저장되고, 실제 값은 워커가 실행 시점에 그
+# 시나리오의 프로젝트에 등록된 것에서 찾아 주입한다(aim_worker.scenario_secrets).
 SECRET_REFERENCE_PATTERN = re.compile(r"\{\{\s*secret:([A-Z][A-Z0-9_]*)\s*\}\}")
 SECRET_REFERENCE_HINT = "{{secret:NAME}} (NAME은 대문자·숫자·밑줄, 대문자로 시작)"
 

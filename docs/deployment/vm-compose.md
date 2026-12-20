@@ -289,10 +289,18 @@ chmod 600 ~/.config/aim/deploy-token
 ### 시나리오 시크릿 (선택)
 
 시나리오 fill 값에 `{{secret:NAME}}` 참조를 쓰면 DB에는 참조만 저장되고, 워커가
-실행 시점에 실제 값을 주입합니다. 실제 값은 두 곳에서 찾습니다(환경변수 우선):
+실행 시점에 실제 값을 주입합니다. 시크릿은 프로젝트마다 따로 등록합니다. 시나리오는 자기
+프로젝트에 등록된 값만 쓰고, 같은 이름이라도 프로젝트가 다르면 다른 값입니다. 실제 값은
+두 곳에서 찾습니다(환경변수 우선):
 
-1. 워커 환경변수 `SCENARIO_SECRET_<NAME>`
-2. VM의 시크릿 파일 `~/.config/aim/scenario-secrets/secrets.env` (`NAME=VALUE` 형식)
+1. 워커 환경변수 `SCENARIO_SECRET_<프로젝트 id>_<NAME>`. id는 하이픈을 빼고 대문자로
+   적습니다. compose는 이 변수를 컨테이너에 넘기지 않으므로 운영에서는 2번을 씁니다.
+2. VM의 시크릿 파일 `~/.config/aim/scenario-secrets/secrets.env`
+   (`<프로젝트 id>.<NAME>=<VALUE>` 형식)
+
+프로젝트 id는 프로젝트 화면 주소(`/projects/<id>`)에 보이는 값을 그대로(소문자, 하이픈
+포함) 적습니다. 프로젝트 id가 없는 줄은 어느 프로젝트에서도 쓰이지 않습니다. 등록한 값은
+그 프로젝트의 시나리오가 입력란에 넣을 수 있으므로, 그 프로젝트의 것인 값만 등록합니다.
 
 compose는 **디렉토리**(`~/.config/aim/scenario-secrets`)를 워커에 읽기 전용으로
 마운트합니다 — 파일 단독 마운트는 `sed -i`처럼 inode가 바뀌는 편집이 컨테이너에
@@ -302,11 +310,16 @@ compose는 **디렉토리**(`~/.config/aim/scenario-secrets`)를 워커에 읽�
 mkdir -p ~/.config/aim/scenario-secrets && chmod 700 ~/.config/aim/scenario-secrets
 touch ~/.config/aim/scenario-secrets/secrets.env
 chmod 600 ~/.config/aim/scenario-secrets/secrets.env
-# 예: printf 'MONITOR_PASSWORD=<모니터 계정 비밀번호>\n' >> ~/.config/aim/scenario-secrets/secrets.env
+# 예: printf '<프로젝트 id>.MONITOR_PASSWORD=<모니터 계정 비밀번호>\n' >> ~/.config/aim/scenario-secrets/secrets.env
 ```
 
 파일은 매 시나리오 실행 시점에 읽으므로 값을 추가·수정해도 재시작이 필요 없습니다.
-참조한 시크릿이 설정돼 있지 않으면 해당 스텝은 명확한 사유와 함께 실패합니다.
+그 프로젝트에 등록되지 않은 이름을 참조한 스텝은 값을 넣지 않고 실패합니다. 실패 사유는
+그 이름이 다른 프로젝트에 등록돼 있는지와 관계없이 같습니다.
+
+주입한 값이 실행 결과의 글(스텝 오류, 콘솔 오류, 실패한 요청, 페이지 링크)에 그대로 또는
+URL 인코딩된 꼴로 나타나면 `[masked]`로 가려서 저장합니다. 실패 스크린샷과, 페이지가 다른
+꼴로 바꿔 내보낸 값은 가리지 못합니다. 그래서 시나리오에는 전용 모니터 계정을 씁니다.
 
 ### 수동 명령
 

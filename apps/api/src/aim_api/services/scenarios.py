@@ -174,6 +174,11 @@ def delete_scenario(session: Session, *, project_id: UUID, scenario_id: UUID) ->
     session.commit()
 
 
+def get_scenario_project_id(session: Session, *, scenario_id: UUID) -> UUID | None:
+    """시나리오가 속한 프로젝트의 id. 시나리오가 없으면 None."""
+    return session.scalar(select(TestScenario.project_id).where(TestScenario.id == scenario_id))
+
+
 def list_steps(session: Session, *, scenario_id: UUID) -> list[TestStep]:
     statement = (
         select(TestStep)

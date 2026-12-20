@@ -60,7 +60,8 @@ class Settings(BaseSettings):
     # 한도와, 로그인한 계정의 시간당 실행 한도(직접 시작하는 검사·조사 요청·시나리오
     # 실행)가 이 스위치 하나를 함께 쓴다.
     rate_limit_enabled: bool = True
-    # 시나리오 {{secret:NAME}} 참조를 해석할 NAME=VALUE 형식 파일 (환경변수보다 후순위).
+    # 시나리오 {{secret:NAME}} 참조를 해석할 파일. 한 줄이 "<프로젝트 id>.NAME=VALUE"다
+    # (환경변수보다 후순위).
     scenario_secrets_file: str | None = None
     smtp_host: str | None = None
     smtp_port: int = 587

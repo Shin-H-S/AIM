@@ -824,6 +824,12 @@ def run_scenario_run(scenario_run_id: str) -> None:
             return
 
         steps = scenario_service.list_steps(session, scenario_id=scenario_run.scenario_id)
+        # 비밀값은 단계를 가진 시나리오의 프로젝트 것만 쓴다. 실행 기록에 적힌 프로젝트가 아니라
+        # 시나리오에서 읽는다.
+        scenario_project_id = scenario_service.get_scenario_project_id(
+            session,
+            scenario_id=scenario_run.scenario_id,
+        )
         scenario_service.clear_step_results(
             session,
             scenario_run_id=parsed_scenario_run_id,
@@ -833,7 +839,7 @@ def run_scenario_run(scenario_run_id: str) -> None:
             scenario_run_id=parsed_scenario_run_id,
         )
         try:
-            execution_result = run_playwright_scenario(steps)
+            execution_result = run_playwright_scenario(steps, project_id=scenario_project_id)
         except Exception:
             scenario_service.mark_scenario_run_failed(
                 session,
